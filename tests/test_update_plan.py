@@ -336,6 +336,26 @@ class PlanFreshnessTests(InProcess):
         second = updater.prepare(request)
         self.assertEqual(first.matches(second), (True, ""))
 
+    def test_a_partial_publication_names_every_landed_commit(self) -> None:
+        """A later failure reports each commit that landed, not just the last."""
+        updater = self.updater()
+        result = update_module.UpdateResult(ok=True, operation="commit")
+        first, second = "a" * 40, "b" * 40
+        answer = updater.published(
+            "commit",
+            [first, second],
+            {"code": "publish-not-verified",
+             "message": "the second worktree differs from its push"},
+            result,
+            changed=["one"],
+        )
+        self.assertTrue(answer.ok)
+        self.assertEqual(answer.conflicts, [])
+        self.assertIn(first, answer.note)
+        self.assertIn(second, answer.note)
+        self.assertIn("Inspect these commits before making a further update.",
+                      answer.note)
+
     def test_a_published_commit_survives_a_failed_attestation(self) -> None:
         """The push already landed, so a later check must not ask for a retry.
 
@@ -357,7 +377,7 @@ class PlanFreshnessTests(InProcess):
         self.assertEqual(result.conflicts, [])
         self.assertIn(str(self.leaf), result.changed)
         self.assertIn("Published ", result.note)
-        self.assertIn("Inspect that commit before making a further update.", result.note)
+        self.assertIn("Inspect these commits before making a further update.", result.note)
         self.assertIn("the worktree differs from the push", result.note)
 
     def test_a_changed_target_is_refused_and_never_materialized(self) -> None:

@@ -1074,6 +1074,7 @@ class MemoryUpdater:
         changed: list[str] = []
         notes: list[str] = []
         verified: list[str] = []
+        landed: list[str] = []
         for root, group in groups.items():
             outcome = CommitPublisher(Path(root)).publish(
                 group,
@@ -1083,6 +1084,13 @@ class MemoryUpdater:
             )
             if outcome.conflict is not None:
                 conflict = outcome.conflict
+                if landed:
+                    # Earlier worktrees are already published; naming them is
+                    # the only honest report, and a retry would duplicate them.
+                    return self.published(
+                        "commit", landed, conflict, result,
+                        changed=changed, note=" ".join(notes),
+                    )
                 return self.conflict(
                     "commit",
                     conflict["code"],
@@ -1094,6 +1102,7 @@ class MemoryUpdater:
             if outcome.note:
                 notes.append(outcome.note)
             if outcome.sha:
+                landed.append(outcome.sha)
                 lines, conflict = self.attest(
                     Path(root), outcome.sha, group, appended_groups.get(root, [])
                 )
@@ -1101,7 +1110,7 @@ class MemoryUpdater:
                     # Everything before this group is published; report each
                     # commit that landed rather than invite a second write.
                     return self.published(
-                        "commit", outcome.sha, conflict, result,
+                        "commit", landed, conflict, result,
                         changed=changed, note=" ".join(notes),
                     )
                 verified.extend(lines)
@@ -1167,18 +1176,19 @@ class MemoryUpdater:
     def published(
         self,
         operation: str,
-        sha: str,
+        sha: str | list[str],
         conflict: dict[str, str],
         result: Any,
         changed: list[str] | None = None,
         note: str = "",
     ) -> UpdateResult:
-        """Report a commit that landed, whose attestation then failed.
+        """Report the commits that landed when a later step failed.
 
-        The mutation must not run again: the text names the commit, so the
-        operator inspects what was published before touching it.
+        The mutation must not run again: the text names every published commit,
+        so the operator inspects what was published before touching it.
         """
         reason = conflict.get("message") or conflict.get("code") or "unknown"
+        published = [sha] if isinstance(sha, str) else list(sha)
         return UpdateResult(
             ok=True,
             operation=operation,
@@ -1189,8 +1199,9 @@ class MemoryUpdater:
                 for part in (
                     note,
                     getattr(result, "note", ""),
-                    f"Published {sha}. Post-publication attestation failed: {reason} "
-                    "Inspect that commit before making a further update.",
+                    f"Published {', '.join(published)}. "
+                    f"Post-publication verification failed: {reason} "
+                    "Inspect these commits before making a further update.",
                 )
                 if part
             ),
