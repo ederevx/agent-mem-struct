@@ -60,6 +60,7 @@ SUPPORTED_EVENTS = {
     "PreMemory",
     "MemoryUpdate",
     "TreeRead",
+    "ReadDelivered",
     "Stop",
 }
 
@@ -184,6 +185,16 @@ def main() -> int:
         if reading or not gated:
             return 0
         dispatcher.handle_pretool(event, state)
+        return 0
+
+    if event_name == "ReadDelivered":
+        try:
+            gate.record_read_delivery(
+                event, event.get("path"), event.get("start"), event.get("end"),
+                event.get("total"),
+            )
+        except (OSError, ValueError):
+            pass
         return 0
 
     if event_name == "TreeRead":

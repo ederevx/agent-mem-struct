@@ -632,6 +632,75 @@ class PiHookTests(unittest.TestCase):
         record_tree_pi(self.home, self.shared, escape=True)
         self.assertEqual(invoke_pi(self.home, self.write(target)).stdout.strip(), "")
 
+    def test_a_read_is_credited_only_for_the_lines_delivered(self) -> None:
+        """A truncated or paged read is not a complete one."""
+        session = "pi-delivery-read"
+        invoke_pi(self.home, {
+            "hook_event_name": "PreMemory",
+            "session_id": session,
+            "turn_id": "turn-1",
+        })
+        rules = self.home / "RULES.md"
+        rules.write_text("# Rules\n\nOne.\nTwo.\nThree.\nFour.\n", encoding="utf-8")
+        lines = len(rules.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(lines, 6)
+        target = self.home / "memory" / "local" / "note.md"
+        # The read tool's call is not evidence of delivery.
+        invoke_pi(self.home, {
+            "hook_event_name": "PreToolUse",
+            "session_id": session,
+            "turn_id": "turn-1",
+            "tool_name": "read",
+            "tool_input": {"path": str(rules)},
+            "cwd": str(self.home),
+            "pi_bridge": True,
+        })
+        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        # A first page is credited for exactly what it carried.
+        invoke_pi(self.home, {
+            "hook_event_name": "ReadDelivered",
+            "session_id": session,
+            "turn_id": "turn-1",
+            "path": str(rules), "start": 1, "end": 1, "total": lines,
+        })
+        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertIn(str(rules), denied["permissionDecisionReason"])
+        # The rest of the file completes it.
+        invoke_pi(self.home, {
+            "hook_event_name": "ReadDelivered",
+            "session_id": session,
+            "turn_id": "turn-1",
+            "path": str(rules), "start": 2, "end": lines, "total": lines,
+        })
+        read_source_files(self.home, self.shared, session=session)
+        self.assertNotIn(str(rules), invoke_pi(self.home, self.write(
+            target, session
+        )).stdout)
+
+    def test_a_delivery_that_disagrees_with_the_file_credits_nothing(self) -> None:
+        session = "pi-delivery-bad"
+        invoke_pi(self.home, {
+            "hook_event_name": "PreMemory",
+            "session_id": session,
+            "turn_id": "turn-1",
+        })
+        rules = self.home / "RULES.md"
+        lines = len(rules.read_text(encoding="utf-8").splitlines())
+        for total in (lines + 1, 1):
+            invoke_pi(self.home, {
+                "hook_event_name": "ReadDelivered",
+                "session_id": session,
+                "turn_id": "turn-1",
+                "path": str(rules), "start": 1, "end": lines, "total": total,
+            })
+        # Nothing was credited, so the source is still named as unread.
+        target = self.home / "memory" / "local" / "note.md"
+        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertIn(str(rules), denied["permissionDecisionReason"])
+
     def test_a_bridge_call_earns_no_tree_until_the_listing_is_delivered(self) -> None:
         """The call that asks for a listing is not the listing."""
         session = "pi-bridge-tree"

@@ -28,7 +28,7 @@
 //      registers twice (separate module roots defeat pi's own dedup).
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve as resolvePath } from "node:path";
 
@@ -49,6 +49,45 @@ const PREMEMORY_TIMEOUT_MS = 30000;
  *  call that synchronizes or publishes shared memory has the time that work
  *  needs. */
 const MEMORYUPDATE_TIMEOUT_MS = 180000;
+const READ_TOOL_NAMES = new Set(["read", "read_file", "view"]);
+
+/** The one-based line range a read result carried, and the file's own total.
+ *  The result's truncation metadata says how many lines reached the model;
+ *  without it the delivered text is counted. A file that cannot be read here
+ *  leaves the range unknown, and an unknown range credits nothing. */
+function deliveredRange(
+	event: any,
+	input: any,
+	path: string,
+): { start: number; end: number; total: number } | null {
+	const offset = Number(input?.offset);
+	const start = Number.isInteger(offset) && offset > 0 ? offset : 1;
+	const truncation = event?.details?.truncation;
+	const text = Array.isArray(event?.content)
+		? event.content
+			.filter((part: any) => part?.type === "text")
+			.map((part: any) => String(part.text ?? ""))
+			.join("")
+		: "";
+	const counted = truncation && Number.isFinite(Number(truncation.outputLines))
+		? Number(truncation.outputLines)
+		: text
+			? text.replace(/(\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/).length
+			: 0;
+	if (!Number.isFinite(counted) || counted < 1) return null;
+	let total = 0;
+	try {
+		const whole = readFileSync(path, "utf8");
+		total = whole
+			? whole.replace(/(\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/).length
+			: 0;
+	} catch {
+		return null;
+	}
+	if (total < 1) return null;
+	return { start, end: Math.min(start + counted - 1, total), total };
+}
+
 const MAX_INLINE_ENTRIES = 150;
 const LISTER_TIMEOUT_MS = 30000;
 // Node timers accept at most a signed 32-bit millisecond delay, so a budget
@@ -312,6 +351,7 @@ export class RootMemoryBridge {
 
 		pi.on("before_agent_start", async (event: any, ctx: any) => this.onBeforeAgentStart(event, ctx));
 		pi.on("tool_call", async (event: any, ctx: any) => this.onToolCall(event, ctx));
+		pi.on("tool_result", async (event: any, ctx: any) => this.onToolResult(event, ctx));
 		pi.on("session_compact", async () => this.onSessionCompact(pi));
 		pi.on("session_before_compact", async (event: any) => this.onBeforeCompact(event));
 	}
@@ -812,6 +852,29 @@ export class RootMemoryBridge {
 					"memory/MEMORY.md and RULES.md, then retry.",
 			};
 		}
+		return undefined;
+	}
+
+	/** Reports the range of a convention source this host actually delivered.
+	 *  A read tool call is the request; only its result proves the bytes
+	 *  reached the model, and a truncated or paged result credits the lines it
+	 *  carried, never the file. */
+	private async onToolResult(event: any, ctx: any): Promise<unknown> {
+		this.noteContext(ctx);
+		const toolName = String(event?.toolName ?? "");
+		if (!READ_TOOL_NAMES.has(toolName) || event?.isError === true) return undefined;
+		const input = event?.input && typeof event.input === "object" ? event.input : {};
+		const path = typeof input.path === "string" ? input.path : "";
+		if (!path) return undefined;
+		const absolute = resolvePath(String(ctx?.cwd ?? process.cwd()), path);
+		const delivered = deliveredRange(event, input, absolute);
+		if (delivered === null) return undefined;
+		void this.callHook(
+			"ReadDelivered",
+			{ path: absolute, start: delivered.start, end: delivered.end,
+				total: delivered.total },
+			DEFAULT_TIMEOUT_MS,
+		).catch(() => undefined);
 		return undefined;
 	}
 

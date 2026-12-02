@@ -39,6 +39,40 @@ class ReceiptTooLarge(OSError):
     """A receipt payload the reader would discard, refused before it replaces one."""
 
 
+def _read_is_complete(record: Any, digest: str) -> bool:
+    """Whether one read record credits the whole of the source at `digest`."""
+    if isinstance(record, str):
+        return record == digest
+    if not isinstance(record, dict) or record.get("digest") != digest:
+        return False
+    ranges = record.get("ranges")
+    total = record.get("total")
+    if not isinstance(ranges, list) or not isinstance(total, int) or total < 1:
+        return False
+    return bool(ranges) and _merge_ranges(ranges) == [[1, total]]
+
+
+def _merge_ranges(ranges: list[list[int]]) -> list[list[int]]:
+    """The union of one-based, inclusive line ranges, in order."""
+    merged: list[list[int]] = []
+    for start, end in sorted((int(a), int(b)) for a, b in ranges):
+        if end < start:
+            continue
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def _line_total(path: Path) -> int | None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return len(text.splitlines())
+
+
 class ConventionGate:
     """Owns receipt records and the convention acknowledgment gate."""
 
@@ -450,14 +484,20 @@ class ConventionGate:
         return found
 
     def missing_reads(self, event: dict[str, Any], *, scoped: bool) -> list[Path]:
-        """Required sources whose current bytes this session has not read."""
+        """Required sources whose current bytes this session has not read.
+
+        A record is the digest alone for a host whose reads this hook cannot
+        observe, or `{"digest", "ranges", "total"}` for a host that reports the
+        range it delivered: only a coverage that reaches the file's last line
+        counts, so a truncated or paged read is not a complete one.
+        """
         reads = self.read_receipt(event).get("reads")
         recorded = reads if isinstance(reads, dict) else {}
         missing: list[Path] = []
         for path in self.required_read_paths(event, scoped=scoped):
             digest = self._source_digest(path)
             key = os.path.normcase(str(path.resolve(strict=False)))
-            if digest is None or recorded.get(key) != digest:
+            if digest is None or not _read_is_complete(recorded.get(key), digest):
                 missing.append(path)
         return missing
 
@@ -472,6 +512,10 @@ class ConventionGate:
         if not isinstance(tool_input, dict):
             return
         cwd = Path(str(event.get("cwd") or os.getcwd())).expanduser()
+        if event.get("pi_bridge") and MutationScanner.tool_is_read(tool_name, tool_input):
+            # This host reports what it delivered; crediting the call itself
+            # would let a truncated read satisfy the requirement.
+            return
         current = self.read_receipt(event)
         prior = current.get("reads")
         reads = dict(prior) if isinstance(prior, dict) else {}
@@ -496,6 +540,66 @@ class ConventionGate:
                 reads,
                 tree=tree if isinstance(tree, dict) else None,
             )
+
+    def record_read_delivery(
+        self,
+        event: dict[str, Any],
+        path: Any,
+        start: Any,
+        end: Any,
+        total: Any,
+    ) -> None:
+        """Credit the range of one source a host reports it delivered.
+
+        The ranges are merged per source, one-based and inclusive, keyed by the
+        digest of the bytes there now; the read is complete only when the union
+        reaches the file's last line. An unreadable source, a range that runs
+        past it, or a total that disagrees with it earns nothing.
+        """
+        source = Path(str(path or "")).expanduser()
+        try:
+            resolved = source.resolve(strict=False)
+        except OSError:
+            return
+        if not self._is_convention_source(resolved):
+            return
+        digest = self._source_digest(resolved)
+        if digest is None:
+            return
+        try:
+            first, last, claimed = int(start), int(end), int(total)
+        except (TypeError, ValueError):
+            return
+        lines = _line_total(resolved)
+        if lines is None or first < 1 or last < first or claimed != lines:
+            return
+        key = os.path.normcase(str(resolved))
+        current = self.read_receipt(event)
+        prior = current.get("reads")
+        reads = dict(prior) if isinstance(prior, dict) else {}
+        previous = reads.get(key)
+        ranges: list[list[int]] = []
+        if isinstance(previous, dict) and previous.get("digest") == digest:
+            stored = previous.get("ranges")
+            if isinstance(stored, list):
+                ranges = [
+                    [int(item[0]), int(item[1])]
+                    for item in stored
+                    if isinstance(item, list) and len(item) == 2
+                ]
+        elif isinstance(previous, str) and previous == digest:
+            return  # already complete under the legacy form
+        ranges.append([first, min(last, lines)])
+        reads[key] = {"digest": digest, "ranges": _merge_ranges(ranges),
+                      "total": lines}
+        sources = current.get("sources")
+        tree = current.get("tree")
+        self._store_receipt(
+            event,
+            sources if isinstance(sources, dict) else {},
+            reads,
+            tree=tree if isinstance(tree, dict) else None,
+        )
 
     def _digest(
         self, paths: list[Path]
