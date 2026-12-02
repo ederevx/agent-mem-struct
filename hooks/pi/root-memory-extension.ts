@@ -778,10 +778,17 @@ export class RootMemoryBridge {
 			return { block: true, reason: denial.context || denial.reason };
 		}
 		if (!result.ok) {
-			this.pendingNotice =
-				`agent-mem-struct: the memory-mutation gate failed${result.timedOut ? " (timed out)" : ""}; ` +
-				"this call was allowed without a convention check. Read memory/MEMORY.md " +
-				"and RULES.md before writing memory.";
+			// The gate's answer is unknown, so the call cannot be shown to
+			// pass it: a notice would let the mutation run unchecked.
+			const verdict = result.timedOut
+				? "the memory-mutation gate timed out"
+				: "the memory-mutation gate failed";
+			return {
+				block: true,
+				reason: `agent-mem-struct: ${verdict}, so this call was refused ` +
+					"rather than run without a convention check. Read " +
+					"memory/MEMORY.md and RULES.md, then retry.",
+			};
 		}
 		return undefined;
 	}

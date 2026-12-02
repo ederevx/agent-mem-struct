@@ -1586,6 +1586,8 @@ class PiPackageTests(unittest.TestCase):
             "const declared = [];\n"
             "let registryThrows = false;\n"
             "const sent = [];\n"
+            "// What each gate handler returned: a refusal, or nothing at all.\n"
+            "const gate = [];\n"
             "// The session's branch as Pi persists it: custom entries survive a\n"
             "// compaction, so the bridge rebuilds its state from them.\n"
             "let entries = [];\n"
@@ -1626,15 +1628,20 @@ class PiPackageTests(unittest.TestCase):
             "      for (const tool of step.tools || []) declared.push(tool);\n"
             "      registryThrows = step.registry_throws === true;\n"
             "      for (const call of step.calls || []) {\n"
-            "        await handlers['tool_call']({\n"
-            "          toolName: call.name, input: call.input || {} }, ctx);\n"
+            "        gate.push(await handlers['tool_call']({\n"
+            "          toolName: call.name, input: call.input || {} }, ctx));\n"
             "      }\n"
             "    }\n"
-            "    const log = readFileSync(process.env.STUB_LOG, 'utf8')\n"
-            "      .trim().split('\\n').filter(Boolean).map((line) => JSON.parse(line));\n"
+            "    let log = [];\n"
+            "    // A hook that never answered wrote nothing to the log.\n"
+            "    try {\n"
+            "      log = readFileSync(process.env.STUB_LOG, 'utf8')\n"
+            "        .trim().split('\\n').filter(Boolean).map((line) => JSON.parse(line));\n"
+            "    } catch {}\n"
             "    process.stdout.write(JSON.stringify({\n"
             "      declarations: Object.fromEntries(\n"
             "        Object.keys(defs).map((name) => [name, defs[name].annotations ?? null])),\n"
+            "      gate: gate.map((value) => (value === undefined ? null : value)),\n"
             "      bodies: log.filter((body) => body.hook_event_name === 'PreToolUse')\n"
             "        .map((body) => ({ name: body.tool_name,\n"
             "          flag: body.pi_gate_escape, input: body.tool_input })) }));\n"
@@ -1706,6 +1713,28 @@ class PiPackageTests(unittest.TestCase):
         )
         self.assertTrue(result["bodies"], result)
         self.assertEqual(result["bodies"][0]["session_id"], "s1", result["bodies"])
+
+    def test_a_gate_that_cannot_answer_blocks_the_call(self) -> None:
+        """A hook that fails or times out leaves the gate's answer unknown.
+
+        The call must then be refused: a notice on the next turn would let the
+        mutation run with no convention check behind it.
+        """
+        config_home = self.temp / "pi-home-gate"
+        config_home.mkdir(parents=True)
+        failing = self.temp / "failing_hook.py"
+        failing.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+        result = self.run_driver(
+            self.bundle(),
+            "escape",
+            {"config_home": str(config_home), "hook": str(failing)},
+            [json.dumps([{"tools": [],
+                          "calls": [{"name": "bash", "input": {"command": "ls"}}]}])],
+        )
+        self.assertEqual(len(result["gate"]), 1, result["gate"])
+        refusal = result["gate"][0]
+        self.assertTrue(refusal and refusal.get("block"), result["gate"])
+        self.assertIn("refused", refusal["reason"], refusal["reason"])
 
     def test_memory_update_tells_the_hook_the_budget_it_allows(self) -> None:
         """One write may take up to three minutes, and the hook is told that
