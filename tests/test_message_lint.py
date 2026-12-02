@@ -644,6 +644,14 @@ class PushGateTests(unittest.TestCase):
         self.assertEqual(body.get("permissionDecision"), "deny")
         self.assertIn("one call may push once", body["permissionDecisionReason"])
 
+    def test_a_refspec_only_push_still_counts_as_a_second_push(self) -> None:
+        """A push that lints nothing is still a push in the same call."""
+        body = self.decision(
+            self.push(f"git push origin main\ngit push --delete origin old")
+        )
+        self.assertEqual(body.get("permissionDecision"), "deny")
+        self.assertIn("one call may push once", body["permissionDecisionReason"])
+
     def test_a_bad_commit_blocks_every_push_form(self) -> None:
         sha = commit_message(self.clone, f"subject\n\n{BAD_LINE}")
         with self.subTest("a plain push, with and without the gate escape"):

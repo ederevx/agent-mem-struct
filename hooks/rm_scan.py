@@ -161,13 +161,16 @@ def _segments_of(command: str) -> list[list[str]]:
     segments: list[list[str]] = [[]]
     word: list[str] = []
     quote: str | None = None
+    quoted = False
     escaped = False
     index = 0
 
     def flush() -> None:
-        if word:
+        nonlocal quoted
+        if word or quoted:
             segments[-1].append("".join(word))
             word.clear()
+        quoted = False
 
     def split() -> None:
         flush()
@@ -185,12 +188,18 @@ def _segments_of(command: str) -> list[list[str]]:
         if quote is not None:
             if char == quote:
                 quote = None
+            elif char == "\\" and quote == '"' and index + 1 < len(command) \
+                    and command[index + 1] in '"\\$`\n':
+                # Inside double quotes only these characters are escaped.
+                word.append(command[index + 1])
+                index += 1
             else:
                 word.append(char)
             index += 1
             continue
         if char in ("'", '"'):
             quote = char
+            quoted = True
             index += 1
             continue
         if char == "\\":
@@ -439,6 +448,19 @@ class MutationScanner:
         """
         pushes = MutationScanner.git_push_invocations(command, cwd)
         return pushes[0] if pushes else None
+
+    @staticmethod
+    def git_push_call_count(command: str, cwd: Path) -> int:
+        """Every `git push` this command line runs, refspec or not.
+
+        A push whose refspec yields nothing to lint is still a push, so the
+        one-per-call rule counts it too.
+        """
+        return sum(
+            1
+            for _repo, subcommand, _arguments in MutationScanner.git_calls(command, cwd)
+            if subcommand == "push"
+        )
 
     @staticmethod
     def git_push_invocations(

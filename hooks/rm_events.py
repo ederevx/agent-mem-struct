@@ -399,17 +399,21 @@ class EventDispatcher:
         cwd = Path(str(event.get("cwd") or os.getcwd())).expanduser()
         tool_name = str(event.get("tool_name") or "")
         incomplete = ""
-        for command in MutationScanner.shell_commands(tool_name, tool_input):
+        commands = list(MutationScanner.shell_commands(tool_name, tool_input))
+        pushes = sum(
+            MutationScanner.git_push_call_count(command, cwd) for command in commands
+        )
+        if pushes > 1:
+            self.deny_pretool(
+                "message-lint: one call may push once; the second push in "
+                "this call cannot be linted against the first, so push each "
+                "in its own call"
+            )
+            return True, ""
+        for command in commands:
             invocations = MutationScanner.git_push_invocations(command, cwd)
             if not invocations:
                 continue
-            if len(invocations) > 1:
-                self.deny_pretool(
-                    "message-lint: one call may push once; the second push in "
-                    "this call cannot be linted against the first, so push each "
-                    "in its own call"
-                )
-                return True, ""
             invocation = invocations[0]
             calls = MutationScanner.git_calls(command, cwd)
             if any(subcommand in COMMIT_CREATING_SUBCOMMANDS for _, subcommand, _ in calls):
