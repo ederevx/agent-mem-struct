@@ -1821,6 +1821,19 @@ class PiPackageTests(unittest.TestCase):
             "        { command: item.command }, undefined, undefined, { cwd: item.cwd }));\n"
             "    }\n"
             "    process.stdout.write(JSON.stringify(results));\n"
+            "  } else if (mode === 'result') {\n"
+            "    // One tool result through the bridge: the delivery it reports\n"
+            "    // comes from this event, never from a fresh read of the path.\n"
+            "    const [call] = JSON.parse(process.argv[4]);\n"
+            "    const answer = await handlers['tool_result'](call, ctx);\n"
+            "    let log = [];\n"
+            "    try {\n"
+            "      log = readFileSync(process.env.STUB_LOG, 'utf8')\n"
+            "        .trim().split('\\n').filter(Boolean).map((line) => JSON.parse(line));\n"
+            "    } catch {}\n"
+            "    process.stdout.write(JSON.stringify({\n"
+            "      out: answer ?? null,\n"
+            "      bodies: log.filter((body) => body.hook_event_name === 'ReadDelivered') }));\n"
             "  } else if (mode === 'tool') {\n"
             "    const result = await defs.memory_update.execute('id',\n"
             "      JSON.parse(process.argv[4]), undefined, undefined, undefined);\n"
@@ -1842,7 +1855,10 @@ class PiPackageTests(unittest.TestCase):
             "AMS_HOOK": env.get("hook", str(stub)),
             "AMS_MEMORY_HOME": env.get("memory_home", str(self.temp / "memory")),
             "AMS_CONFIG_HOME": env["config_home"],
-            "AMS_CANONICAL_ROOT": str(REPO),
+            "AMS_CANONICAL_ROOT": str(env.get("canonical_root", REPO)),
+            # The hook is active only for the config home pi is configured
+            # with, so the fixture declares that home the way pi does.
+            "PI_CODING_AGENT_DIR": env["config_home"],
             "STUB_LOG": str(self.temp / "stub-bodies.jsonl"),
             "SESSION_ENTRIES": env.get("entries", str(self.temp / "entries.json")),
         })
@@ -1878,6 +1894,30 @@ class PiPackageTests(unittest.TestCase):
         )
         self.assertTrue(result["bodies"], result)
         self.assertEqual(result["bodies"][0]["session_id"], "s1", result["bodies"])
+
+    def test_the_delivered_text_comes_from_the_result_not_the_file(self) -> None:
+        """A file changed after the read cannot substitute the delivered text."""
+        config_home = self.temp / "pi-home-result"
+        config_home.mkdir(parents=True)
+        rules = self.temp / "rules.md"
+        rules.write_text("# new\n\nreplacement\n", encoding="utf-8")
+        call = {
+            "toolName": "read",
+            "input": {"path": str(rules)},
+            "isError": False,
+            "content": [{"type": "text", "text": "# old\n\noriginal\n"}],
+            "details": {},
+        }
+        result = self.run_driver(
+            self.bundle(), "result", {"config_home": str(config_home)},
+            [json.dumps([call])],
+        )
+        delivered = result["bodies"]
+        self.assertEqual(len(delivered), 1, result)
+        self.assertEqual(delivered[0]["text"], "# old\n\noriginal", delivered)
+        self.assertNotIn("replacement", json.dumps(delivered[0]))
+        # The stub hook answers nothing usable, so the refusal is reported.
+        self.assertIn("not credited", json.dumps(result.get("out") or {}))
 
     def test_a_gate_that_cannot_answer_blocks_the_call(self) -> None:
         """A hook that fails or times out leaves the gate's answer unknown.
@@ -2159,7 +2199,9 @@ class PiPackageTests(unittest.TestCase):
         parts.extend(f'"{operand}"' if " " in operand else operand for operand in operands)
         return " ".join(parts)
 
-    def run_lister(self, bundle: Path, commands: list[str], cwd: Path) -> list[dict]:
+    def run_lister(
+        self, bundle: Path, commands: list[str], cwd: Path, home: Path | None = None,
+    ) -> list[dict]:
         config_home = self.temp / "pi-home-lister"
         config_home.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(
@@ -2171,28 +2213,30 @@ class PiPackageTests(unittest.TestCase):
             {
                 "config_home": str(config_home),
                 "hook": str(HOOK),
-                "memory_home": str(self.temp / "memory-lister"),
+                "memory_home": str(home or self.temp / "memory-lister"),
+                "canonical_root": str(home) if home is not None else str(REPO),
             },
             argv=[payload],
         )
 
     def test_lister_tool_runs_the_canonical_invocation(self) -> None:
         bundle = self.bundle()
-        shared = make_shared(self.temp / "shared dir")
+        home, shared = make_home(self.temp / "lister home")
         accepted = (
             ("`--list`", self.lister_command("--list", str(shared))),
             ("`--list` after `--`", self.lister_command("--list", "--", str(shared))),
         )
         results = self.run_lister(
-            bundle, [command for _, command in accepted], cwd=self.temp
+            bundle, [command for _, command in accepted], cwd=self.temp, home=home
         )
         for (label, _), result in zip(accepted, results):
             with self.subTest(label):
+                # The listing is delivered and the receipt it earns is real.
                 self.assertNotEqual(result.get("isError"), True, result)
                 self.assertIn("MEMORY.md", result["content"][0]["text"])
         # A lister path is resolved against the call's own cwd.
         relative = f'"{sys.executable}" "hooks/rm_tree.py" --list "{shared}"'
-        result = self.run_lister(bundle, [relative], cwd=REPO)[0]
+        result = self.run_lister(bundle, [relative], cwd=REPO, home=home)[0]
         with self.subTest("a lister path relative to the call's cwd"):
             self.assertNotEqual(result.get("isError"), True, result)
             self.assertIn("MEMORY.md", result["content"][0]["text"])

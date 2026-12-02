@@ -28,7 +28,7 @@
 //      registers twice (separate module roots defeat pi's own dedup).
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve as resolvePath } from "node:path";
 
@@ -58,40 +58,33 @@ function piLines(text: string): string[] {
 	return lines;
 }
 
-/** The one-based line range a read result carried, and the file's own total.
- *  The result's truncation metadata says how many lines reached the model;
- *  without it the delivered text is counted. A file that cannot be read here
- *  leaves the range unknown, and an unknown range credits nothing. */
+/** The one-based offset and source lines a read result actually carried.
+ *  They are taken from the result itself, never from a fresh file read, so a
+ *  file changed since the read cannot substitute replacement text; the
+ *  truncation metadata says how many source lines it carried, which excludes
+ *  any notice the host appended after them. */
 function deliveredRange(
 	event: any,
 	input: any,
-	path: string,
-): { start: number; end: number; text: string; total: number } | null {
-	const offset = Number(input?.offset);
-	const start = Number.isInteger(offset) && offset > 0 ? offset : 1;
-	const truncation = event?.details?.truncation;
+): { offset: number; text: string } | null {
+	const requested = Number(input?.offset);
+	const offset = Number.isInteger(requested) && requested > 0 ? requested : 1;
 	const text = Array.isArray(event?.content)
 		? event.content
 			.filter((part: any) => part?.type === "text")
 			.map((part: any) => String(part.text ?? ""))
 			.join("")
 		: "";
-	let whole: string;
-	try {
-		whole = readFileSync(path, "utf8");
-	} catch {
-		return null;
-	}
-	const lines = piLines(whole);
-	const counted = truncation && Number.isFinite(Number(truncation.outputLines))
-		&& Number(truncation.outputLines) > 0
+	const lines = piLines(text);
+	if (lines.length === 0) return null;
+	const truncation = event?.details?.truncation;
+	const carried = truncation && Number.isFinite(Number(truncation.outputLines))
 		? Number(truncation.outputLines)
-		: piLines(text).length;
-	if (!Number.isFinite(counted) || counted < 1) return null;
-	const delivered = lines.slice(start - 1, start - 1 + counted);
-	if (delivered.length === 0) return null;
-	return { start, end: start + delivered.length - 1,
-		text: delivered.join("\n"), total: lines.length };
+		: lines.length;
+	if (!Number.isInteger(carried) || carried < 1) return null;
+	// A result that claims more source lines than it carries is ambiguous.
+	if (carried > lines.length) return null;
+	return { offset, text: lines.slice(0, carried).join("\n") };
 }
 
 const MAX_INLINE_ENTRIES = 150;
@@ -622,7 +615,7 @@ export class RootMemoryBridge {
 						: stdout + `\nagent-mem-struct: this listing was not credited ` +
 							`(${refusal}); the shared structure is still unread.\n`;
 					resolve({
-						isError: Boolean(error),
+						isError: Boolean(error) || refusal !== null,
 						content: [{ type: "text", text: note }],
 						details: {},
 					});
@@ -640,11 +633,11 @@ export class RootMemoryBridge {
 		const header = stdout.split("\n", 1)[0] ?? "";
 		const match = /^# shared: .*  entries: \d+  sha256: ([0-9a-f]{64})$/.exec(header);
 		if (!match) return "the listing carries no digest";
-		const credit = await this.callHook(
+		const credit = await this.serialize(() => this.callHook(
 			"TreeRead",
 			{ shared_root: root, digest: match[1] },
 			DEFAULT_TIMEOUT_MS,
-		);
+		));
 		return receiptRefusal(credit);
 	}
 
@@ -894,15 +887,16 @@ export class RootMemoryBridge {
 		const path = typeof input.path === "string" ? input.path : "";
 		if (!path) return undefined;
 		const absolute = resolvePath(String(ctx?.cwd ?? process.cwd()), path);
-		const delivered = deliveredRange(event, input, absolute);
+		const delivered = deliveredRange(event, input);
 		if (delivered === null) return undefined;
-		// Awaited: a receipt that landed after the next gated call would let
-		// that call be refused for a read the model has already seen.
-		const credit = await this.callHook(
+		// Serialized and awaited: a receipt that landed after the next gated
+		// call would let that call be refused for a read already seen, and two
+		// results in flight would each rewrite the receipt from a stale copy.
+		const credit = await this.serialize(() => this.callHook(
 			"ReadDelivered",
-			{ path: absolute, offset: delivered.start, text: delivered.text },
+			{ path: absolute, offset: delivered.offset, text: delivered.text },
 			DEFAULT_TIMEOUT_MS,
-		);
+		));
 		const refusal = receiptRefusal(credit);
 		if (refusal !== null) {
 			return {
