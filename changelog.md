@@ -4,6 +4,27 @@ Delta history for the memory protocol. Each entry documents what changed and
 why, while `STRUCTURE.md` and `RULES.md` describe only the current model and
 current mandatory behavior.
 
+## 2026-12-01T22:29:27-05:00 - credit evidence only for what was delivered
+
+Four gates credited a call instead of its evidence. A Pi read was complete when
+the tool was called, so a truncated or paged result satisfied the requirement;
+the shared tree was credited before the lister ran, so a call that produced
+nothing unlocked it; a publication that pushed and then failed its attestation
+came back as a retry-style conflict, inviting the same text twice; and a commit
+that selects the working tree could publish a staging temporary a killed write
+left beside its leaf.
+
+A read record is now a coverage - one-based inclusive ranges merged per source
+and keyed by the digest of its bytes - credited only when the union reaches the
+file's last line. The tree is credited only from the `TreeRead` a bridge sends
+after a listing it delivered, carrying the digest that listing's own header
+states, and the denial names the lister and `rm_tree_exec` instead of shell
+fallbacks. A published commit whose attestation failed is reported with its
+SHA and asked to be inspected, never to be re-run. A pathless commit refuses an
+untracked staging temporary by name and leaves unrelated tracked names alone.
+Shell segments are now split where the shell splits them, so a git call on the
+next line of a multi-line command is seen, and one call may push once.
+
 ## 2026-11-27T09:53:15-05:00 - record only the text an edit removed
 
 The paired log recorded every line that the line alignment left unmatched, so
