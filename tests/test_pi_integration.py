@@ -658,8 +658,11 @@ class PiHookTests(unittest.TestCase):
             "tool_input": {"path": str(rules)},
             "cwd": str(self.home),
         }, bridge=True)
-        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        denied = self.output(
+            invoke_pi(self.home, self.write(target, session), bridge=True)
+        )["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertIn(str(rules), denied["permissionDecisionReason"])
         # A first page is credited for exactly what it carried.
         invoke_pi(self.home, {
             "hook_event_name": "ReadDelivered",
@@ -667,7 +670,9 @@ class PiHookTests(unittest.TestCase):
             "turn_id": "turn-1",
             "path": str(rules), "offset": 1, "text": lines[0],
         }, bridge=True)
-        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        denied = self.output(
+            invoke_pi(self.home, self.write(target, session), bridge=True)
+        )["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertIn(str(rules), denied["permissionDecisionReason"])
         # The rest of the file completes it.
@@ -678,7 +683,37 @@ class PiHookTests(unittest.TestCase):
             "path": str(rules), "offset": 2, "text": "\n".join(lines[1:]),
         }, bridge=True)
         # The other sources are still unread; this one no longer is.
-        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        denied = self.output(
+            invoke_pi(self.home, self.write(target, session), bridge=True)
+        )["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertNotIn(str(rules), denied["permissionDecisionReason"])
+
+    def test_a_crlf_source_is_credited_as_its_own_bytes(self) -> None:
+        """A CRLF source delivered with its own line endings is complete."""
+        session = "pi-delivery-crlf"
+        invoke_pi(self.home, {
+            "hook_event_name": "PreMemory",
+            "session_id": session,
+            "turn_id": "turn-1",
+        })
+        rules = self.home / "RULES.md"
+        source = b"# Rules\r\n\r\nOne.\r\nTwo.\r\n"
+        rules.write_bytes(source)
+        # The text a whole-file delivery carries: its lines as they are.
+        delivered = "\n".join(source.decode("utf-8").split("\n")[:-1])
+        answer = invoke_pi(self.home, {
+            "hook_event_name": "ReadDelivered",
+            "session_id": session,
+            "turn_id": "turn-1",
+            "path": str(rules), "offset": 1,
+            "text": delivered,
+        }, bridge=True)
+        self.assertEqual(json.loads(answer.stdout), {"ok": True, "reason": ""})
+        target = self.home / "memory" / "local" / "note.md"
+        denied = self.output(
+            invoke_pi(self.home, self.write(target, session), bridge=True)
+        )["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertNotIn(str(rules), denied["permissionDecisionReason"])
 
@@ -1918,6 +1953,30 @@ class PiPackageTests(unittest.TestCase):
         self.assertNotIn("replacement", json.dumps(delivered[0]))
         # The stub hook answers nothing usable, so the refusal is reported.
         self.assertIn("not credited", json.dumps(result.get("out") or {}))
+
+    def test_a_limited_page_carries_only_its_own_lines(self) -> None:
+        """A `limit` page appends a notice without reporting truncation."""
+        config_home = self.temp / "pi-home-page"
+        config_home.mkdir(parents=True)
+        rules = self.temp / "rules.md"
+        rules.write_text("first\n\nthird\n", encoding="utf-8")
+        call = {
+            "toolName": "read",
+            "input": {"path": str(rules), "limit": 2},
+            "isError": False,
+            "content": [{"type": "text", "text":
+                "first\n\n\n[2 more lines in file. Use offset=3 to continue.]"}],
+            "details": {},
+        }
+        result = self.run_driver(
+            self.bundle(), "result", {"config_home": str(config_home)},
+            [json.dumps([call])],
+        )
+        delivered = result["bodies"]
+        self.assertEqual(len(delivered), 1, result)
+        # The notice is the host's, not the source's; the blank line survives.
+        self.assertEqual(delivered[0]["text"], "first\n\n", delivered)
+        self.assertEqual(delivered[0]["offset"], 1, delivered)
 
     def test_a_gate_that_cannot_answer_blocks_the_call(self) -> None:
         """A hook that fails or times out leaves the gate's answer unknown.

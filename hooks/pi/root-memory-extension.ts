@@ -60,9 +60,10 @@ function piLines(text: string): string[] {
 
 /** The one-based offset and source lines a read result actually carried.
  *  They are taken from the result itself, never from a fresh file read, so a
- *  file changed since the read cannot substitute replacement text; the
- *  truncation metadata says how many source lines it carried, which excludes
- *  any notice the host appended after them. */
+ *  file changed since the read cannot substitute replacement text. A result
+ *  the host truncated says how many source lines it carried; a page a
+ *  `limit` bounded carries that many and appends its own continuation notice
+ *  without reporting any truncation. */
 function deliveredRange(
 	event: any,
 	input: any,
@@ -78,13 +79,20 @@ function deliveredRange(
 	const lines = piLines(text);
 	if (lines.length === 0) return null;
 	const truncation = event?.details?.truncation;
-	const carried = truncation && Number.isFinite(Number(truncation.outputLines))
-		? Number(truncation.outputLines)
-		: lines.length;
-	if (!Number.isInteger(carried) || carried < 1) return null;
-	// A result that claims more source lines than it carries is ambiguous.
-	if (carried > lines.length) return null;
-	return { offset, text: lines.slice(0, carried).join("\n") };
+	const limit = input?.limit;
+	if (truncation == null && limit !== undefined
+		&& (!Number.isInteger(limit) || limit <= 0)) return null;
+	const carried = truncation == null
+		? Math.min(limit ?? lines.length, lines.length)
+		: truncation.outputLines;
+	if (!Number.isInteger(carried) || carried < 1 || carried > lines.length) {
+		return null;
+	}
+	const delivered = lines.slice(0, carried);
+	// A page that ends on a blank source line needs its own terminator, or
+	// the blank line is indistinguishable from the end of the text.
+	const terminator = delivered[delivered.length - 1] === "" ? "\n" : "";
+	return { offset, text: delivered.join("\n") + terminator };
 }
 
 const MAX_INLINE_ENTRIES = 150;
