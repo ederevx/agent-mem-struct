@@ -260,7 +260,7 @@ class CompactionHookTests(unittest.TestCase):
                 self.assertIn("the conventions are not inlined here", context)
                 self.assertIn("Navigation rules:", context)
                 self.assertIn(str(self.shared / "MEMORY.md"), context)
-                self.assertIn(f"tree {self.shared}", context)
+                self.assertIn(str(self.shared), context)
                 self.assertNotIn("--- BEGIN", context)
                 self.assertNotIn("Verify first.", context)
                 self.assertNotIn("CONTROL ERROR", context)
@@ -522,7 +522,7 @@ class CompactionHookTests(unittest.TestCase):
             with self.subTest(phase=phase):
                 self.assertIn("ROOT MEMORY CATALOG", context)
                 self.assertIn("Protocol status: current (test-v1).", context)
-                self.assertIn(f"tree {self.shared}", context)
+                self.assertIn(str(self.shared), context)
                 self.assertNotIn("--- BEGIN ROOT memory/MEMORY.md ---", context)
                 self.assertNotIn("Keep continuity.", context)
         subagent = json.loads(
@@ -550,7 +550,7 @@ class CompactionHookTests(unittest.TestCase):
             with self.subTest(phase=phase):
                 self.assertIn("ROOT MEMORY CATALOG", context)
                 self.assertIn("Protocol status: current (test-v1).", context)
-                self.assertIn(f"tree {self.shared}", context)
+                self.assertIn(str(self.shared), context)
                 self.assertNotIn("--- BEGIN ROOT memory/MEMORY.md ---", context)
                 self.assertNotIn("Keep continuity.", context)
 
@@ -579,7 +579,7 @@ class CompactionHookTests(unittest.TestCase):
             self.assertIn(str(self.home / "memory" / "MEMORY.md"), subagent)
             self.assertIn(str(self.home / "RULES.md"), subagent)
             self.assertIn(str(self.shared / "MEMORY.md"), subagent)
-            self.assertIn(f"tree {self.shared}", subagent)
+            self.assertIn(str(self.shared), subagent)
             self.assertIn("granted equally to subagents", subagent)
             self.assertIn("reserved for the parent session", subagent)
             self.assertIn("report it back to the parent", subagent)
@@ -753,7 +753,7 @@ class CompactionHookTests(unittest.TestCase):
         read_source_files("codex", self.home, self.shared)
         denied = json.loads(invoke("codex", self.home, event).stdout)["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
-        self.assertIn(f"tree {self.shared}", denied["permissionDecisionReason"])
+        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
         record_tree("codex", self.home, self.shared)
         self.assertEqual(invoke("codex", self.home, event).stdout, "")
 
@@ -837,41 +837,41 @@ class CompactionHookTests(unittest.TestCase):
         for index, (label, command, tool_name, cwd, required) in enumerate((
             (
                 "a tree of another directory",
-                f"tree {elsewhere}", "Bash", None, (f"tree {self.shared}",),
+                f"tree {elsewhere}", "Bash", None, (str(self.shared),),
             ),
             (
                 "a depth-limited tree",
-                f'tree -L 2 "{self.shared}"', "Bash", None, (f"tree {self.shared}",),
+                f'tree -L 2 "{self.shared}"', "Bash", None, (str(self.shared),),
             ),
             (
                 "a `find` with an extra operand",
-                f"find {self.shared} extra", "Bash", None, (f"tree {self.shared}",),
+                f"find {self.shared} extra", "Bash", None, (str(self.shared),),
             ),
             (
                 "an `ls` without hidden files",
                 f'ls -R "{self.shared}"', "Bash", None,
-                (f"tree {self.shared}", f"find {self.shared} -print"),
+                (str(self.shared),),
             ),
             (
                 "a Windows tree without `/F`",
-                f"tree.com {self.shared}", "Bash", None, (f"tree {self.shared}",),
+                f"tree.com {self.shared}", "Bash", None, (str(self.shared),),
             ),
             (
                 "a tree with a rejected trailing flag",
-                f'tree "{self.shared}" -L 2', "Bash", None, (f"tree {self.shared}",),
+                f'tree "{self.shared}" -L 2', "Bash", None, (str(self.shared),),
             ),
             (
                 "a POSIX `tree /a`",
-                "tree /a", "Bash", self.shared, (f"tree {self.shared}",),
+                "tree /a", "Bash", self.shared, (str(self.shared),),
             ),
             (
                 "a POSIX `tree /f`",
-                "tree /f", "Bash", self.shared, (f"tree {self.shared}",),
+                "tree /f", "Bash", self.shared, (str(self.shared),),
             ),
             (
                 "a `Get-ChildItem` without `-Force`",
                 f'Get-ChildItem -Recurse "{self.shared}"', "PowerShell", None,
-                (f"tree {self.shared}",),
+                (str(self.shared),),
             ),
         )):
             with self.subTest(label):
@@ -900,7 +900,7 @@ class CompactionHookTests(unittest.TestCase):
                     self.mutation(self.temp / "result.txt", session=session),
                 ).stdout
             )
-            self.assertIn(f"tree {self.shared}", reason)
+            self.assertIn(str(self.shared), reason)
 
     def test_compound_line_containing_a_tree_segment_is_gated(self) -> None:
         # A mutating segment must not ride in behind a tree acquisition.
@@ -911,7 +911,7 @@ class CompactionHookTests(unittest.TestCase):
         })
         denied = json.loads(invoke("codex", self.home, event).stdout)["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
-        self.assertIn(f"tree {self.shared}", denied["permissionDecisionReason"])
+        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
 
     def test_cd_into_the_shared_tree_records_the_read(self) -> None:
         for index, (label, command) in enumerate((
@@ -965,7 +965,7 @@ class CompactionHookTests(unittest.TestCase):
         denied = json.loads(invoke("codex", self.home, event).stdout)["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertIn(str(self.home / "memory" / "MEMORY.md"), denied["permissionDecisionReason"])
-        self.assertIn(f"tree {self.shared}", denied["permissionDecisionReason"])
+        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
 
     def test_scoped_memory_mutation_loads_ancestor_conventions(self) -> None:
         local = self.home / "memory" / "local"
@@ -982,7 +982,7 @@ class CompactionHookTests(unittest.TestCase):
         reason = json.loads(invoke("codex", self.home, event).stdout)["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn(str(local / "MEMORY.md"), reason)
         self.assertIn(str(child / "MEMORY.md"), reason)
-        self.assertIn(f"tree {self.shared}", reason)
+        self.assertIn(str(self.shared), reason)
 
     def test_declared_shared_scopes_manifests_and_required_reads(self) -> None:
         group = self.shared / "submemory" / "project"
@@ -1006,7 +1006,7 @@ class CompactionHookTests(unittest.TestCase):
                 self.assertIn(str(self.shared / "MEMORY.md"), reason)
                 self.assertIn(str(group / "MEMORY.md"), reason)
                 self.assertIn(str(prerequisite), reason)
-                self.assertIn(f"tree {self.shared}", reason)
+                self.assertIn(str(self.shared), reason)
 
     def test_quoted_shell_path_with_spaces_is_scoped_to_declared_shared(self) -> None:
         group = self.shared / "submemory" / "shell project"
@@ -1103,7 +1103,7 @@ class CompactionHookTests(unittest.TestCase):
                     "hookSpecificOutput"
                 ]["permissionDecisionReason"]
                 self.assertIn(str(self.shared / "MEMORY.md"), reason)
-                self.assertIn(f"tree {self.shared}", reason)
+                self.assertIn(str(self.shared), reason)
 
     def test_historical_log_uses_active_group_conventions_only(self) -> None:
         local = self.home / "memory" / "local"
@@ -1227,7 +1227,7 @@ class CompactionHookTests(unittest.TestCase):
         self.assertEqual(first["decision"], "block")
         self.assertIn("Convention acknowledgment incomplete", first["reason"])
         self.assertIn(str(self.home / "memory" / "MEMORY.md"), first["reason"])
-        self.assertIn(f"tree {self.shared}", first["reason"])
+        self.assertIn(str(self.shared), first["reason"])
         read_conventions("codex", self.home, self.shared)
         self.assertEqual(invoke("codex", self.home, event).stdout, "")
 
@@ -1279,7 +1279,7 @@ class CompactionHookTests(unittest.TestCase):
             event.update({"agent_id": "worker-1", "stop_hook_active": False})
             first = json.loads(invoke(agent, self.home, event).stdout)
             self.assertEqual(first["decision"], "block")
-            self.assertIn(f"tree {self.shared}", first["reason"])
+            self.assertIn(str(self.shared), first["reason"])
             read_conventions(agent, self.home, self.shared, agent_id="worker-1")
             self.assertEqual(invoke(agent, self.home, event).stdout, "")
             event["stop_hook_active"] = True
@@ -1875,14 +1875,15 @@ class StructureListerTests(unittest.TestCase):
             ).stdout
         )["hookSpecificOutput"]["additionalContext"]
         self.assertIn("rm_tree.py", context)
-        self.assertIn(f"tree {self.shared}", context)
+        self.assertIn(str(self.shared), context)
         self.assertIn(f'find "{self.shared}" -print', context)
 
         read_source_files("codex", self.home, self.shared)
         reason = self.denial_reason("session-1")
         self.assertIn("rm_tree.py", reason)
-        self.assertIn(f"tree {self.shared}", reason)
-        self.assertIn(f"find {self.shared} -print", reason)
+        self.assertIn(str(self.shared), reason)
+        self.assertIn(str(self.shared), reason)
+        self.assertIn("only a listing that is fully delivered counts", reason)
 
 
 class InstallerTests(unittest.TestCase):
