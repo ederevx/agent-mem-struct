@@ -143,6 +143,11 @@ def main() -> int:
     gate = ConventionGate(state)
     dispatcher = EventDispatcher(args.agent, control, checkpoints, gate)
 
+    # One decision, taken from the trusted invocation, covers every event:
+    # a reporting host's calls never earn credit, only its deliveries do.
+    if getattr(args, "bridge_results", False):
+        event["pi_delivery"] = True
+
     if event_name == "PreToolUse":
         tool_name = str(event.get("tool_name") or "")
         tool_input = event.get("tool_input")
@@ -197,7 +202,6 @@ def main() -> int:
             # may credit from a result; anything else is refused here.
             print(json.dumps({"ok": False, "reason": "no delivery transport"}))
             return 0
-        event["pi_delivery"] = True
         try:
             if event_name == "ReadDelivered":
                 ok = gate.record_read_delivery(

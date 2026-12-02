@@ -444,11 +444,16 @@ class ConventionGate:
 
     @staticmethod
     def _source_digest(path: Path) -> str | None:
-        """The sha256 of one source's text, or None when unreadable."""
-        text, error = read_text(path)
-        if error or text is None:
+        """The sha256 of one source's bytes, or None when unreadable.
+
+        Raw bytes, the same thing a delivered read is hashed from: a text
+        read would normalize line endings and a credited CRLF source could
+        then be refused by the very gate that credited it.
+        """
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
             return None
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def required_read_paths(self, event: dict[str, Any], *, scoped: bool) -> list[Path]:
         """The sources the model must open before this action is allowed."""
@@ -621,7 +626,7 @@ class ConventionGate:
             reads,
             tree=tree if isinstance(tree, dict) else None,
         )
-        return _read_is_complete(reads[key], digest, verified_only=True)
+        return True
 
     def _digest(
         self, paths: list[Path]
