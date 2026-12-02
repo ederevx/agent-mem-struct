@@ -1171,6 +1171,45 @@ class PiHookTests(unittest.TestCase):
         self.assertIn("without a continuity checkpoint", automatic.stdout)
 
 
+class ShellSegmentTests(unittest.TestCase):
+    """One command line becomes the commands the shell would actually run."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.scan = load_hook_module("rm_scan")
+
+    def calls(self, command: str) -> list[tuple[str, list[str]]]:
+        return [
+            (subcommand, arguments)
+            for _repo, subcommand, arguments in self.scan.MutationScanner.git_calls(
+                command, Path.home()
+            )
+        ]
+
+    def test_an_unquoted_newline_ends_a_command(self) -> None:
+        self.assertEqual(
+            [subcommand for subcommand, _ in self.calls("git status\ngit push\r\ngit log")],
+            ["status", "push", "log"],
+        )
+
+    def test_an_operator_written_against_a_word_splits(self) -> None:
+        self.assertEqual(
+            [subcommand for subcommand, _ in self.calls("git status&&git push")],
+            ["status", "push"],
+        )
+
+    def test_a_quoted_newline_stays_one_argument(self) -> None:
+        calls = self.calls('git commit -m "line one\nline two"')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], ["-m", "line one\nline two"])
+
+    def test_an_escaped_newline_joins_the_lines(self) -> None:
+        self.assertEqual(
+            [subcommand for subcommand, _ in self.calls("git \\\nstatus")],
+            ["status"],
+        )
+
+
 class PiStructureListerTests(unittest.TestCase):
     """Pi's PreToolUse recognition of the shipped structure lister."""
 

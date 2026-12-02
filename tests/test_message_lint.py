@@ -636,6 +636,14 @@ class PushGateTests(unittest.TestCase):
             report.blocked,
         )
 
+    def test_two_pushes_in_one_call_are_denied(self) -> None:
+        """Only the first push could be linted here, so the call is refused."""
+        body = self.decision(
+            self.push(f"git push origin main\ngit -C {self.clone} push origin main")
+        )
+        self.assertEqual(body.get("permissionDecision"), "deny")
+        self.assertIn("one call may push once", body["permissionDecisionReason"])
+
     def test_a_bad_commit_blocks_every_push_form(self) -> None:
         sha = commit_message(self.clone, f"subject\n\n{BAD_LINE}")
         with self.subTest("a plain push, with and without the gate escape"):

@@ -78,10 +78,6 @@ GIT_GLOBAL_VALUE_FLAGS = (
     "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path",
 )
 PUSH_VALUE_FLAGS = ("-o", "--push-option", "--receive-pack", "--exec", "--repo")
-# Bare tokens that end one shell command: a git call chained after another has
-# to be found on its own segment, and a redirect may not leak into its args.
-SHELL_OPERATOR_TOKENS = ("&&", "||", ";", "|", "&")
-REDIRECT_TOKEN_RE = re.compile(r"^\d*(?:>>?|<<?|>&|<&)")
 # The protocol's own lister is invoked as `INTERPRETER SCRIPT [--list] [--] ROOT`.
 INTERPRETER_NAME_RE = re.compile(r"^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?$", re.IGNORECASE)
 INTERPRETER_FLAGS = frozenset({"-I", "-B", "-E", "-S", "-u"})
@@ -151,6 +147,87 @@ def _tokens(text: str) -> list[str]:
         quoted or quoted2 or bare
         for quoted, quoted2, bare in QUOTED_TOKEN_RE.findall(text)
     ]
+
+
+def _segments_of(command: str) -> list[list[str]]:
+    """The shell segments of one command line, split where the shell splits.
+
+    The scan is quote-aware: an operator or a newline inside quotes is literal
+    text, so a commit message carrying `&&` or a multiline string stays one
+    argument. An unquoted LF or CRLF ends a command, as do operators written
+    against a word, and an escaped newline joins the two lines instead. A
+    redirect closes its command and leaves the target as its own segment.
+    """
+    segments: list[list[str]] = [[]]
+    word: list[str] = []
+    quote: str | None = None
+    escaped = False
+    index = 0
+
+    def flush() -> None:
+        if word:
+            segments[-1].append("".join(word))
+            word.clear()
+
+    def split() -> None:
+        flush()
+        if segments[-1]:
+            segments.append([])
+
+    while index < len(command):
+        char = command[index]
+        if escaped:
+            escaped = False
+            if char != "\n":
+                word.append(char)
+            index += 1
+            continue
+        if quote is not None:
+            if char == quote:
+                quote = None
+            else:
+                word.append(char)
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            index += 1
+            continue
+        if char == "\\":
+            escaped = True
+            index += 1
+            continue
+        if char in "\n\r":
+            if char == "\r" and command[index + 1: index + 2] == "\n":
+                index += 1
+            split()
+            index += 1
+            continue
+        if command.startswith("&&", index) or command.startswith("||", index):
+            split()
+            index += 2
+            continue
+        if char in ";|&()":
+            split()
+            index += 1
+            continue
+        if char in "<>":
+            # `2>` is a redirect descriptor, not an argument of its own.
+            if word and all(part.isdigit() for part in word):
+                word.clear()
+            split()
+            index += 1
+            while index < len(command) and command[index] in "<>&|":
+                index += 1
+            continue
+        if char in " \t":
+            flush()
+            index += 1
+            continue
+        word.append(char)
+        index += 1
+    flush()
+    return [segment for segment in segments if segment]
 
 
 class MutationScanner:
@@ -296,13 +373,7 @@ class MutationScanner:
     @staticmethod
     def _segments(command: str) -> list[list[str]]:
         """The tokenized shell segments of one command line."""
-        segments: list[list[str]] = [[]]
-        for token in _tokens(command):
-            if token in SHELL_OPERATOR_TOKENS or REDIRECT_TOKEN_RE.match(token):
-                segments.append([])
-                continue
-            segments[-1].append(token)
-        return [segment for segment in segments if segment]
+        return _segments_of(command)
 
     @staticmethod
     def _git_call(tokens: list[str], base: Path) -> tuple[Path, str, list[str]] | None:
@@ -366,13 +437,27 @@ class MutationScanner:
         yields None, and a push with no source lints HEAD, the branch git
         pushes by default.
         """
+        pushes = MutationScanner.git_push_invocations(command, cwd)
+        return pushes[0] if pushes else None
+
+    @staticmethod
+    def git_push_invocations(
+        command: str, cwd: Path
+    ) -> list[tuple[Path, str, list[str]]]:
+        """Every `git push` this command line runs, in order.
+
+        One call may push once: two pushes cannot both be linted from the same
+        working tree, and the caller refuses the second instead of linting the
+        first and letting the other through.
+        """
+        pushes: list[tuple[Path, str, list[str]]] = []
         for repo, subcommand, arguments in MutationScanner.git_calls(command, cwd):
             if subcommand != "push":
                 continue
             parsed = MutationScanner._push_spec(repo, arguments)
             if parsed is not None:
-                return parsed
-        return None
+                pushes.append(parsed)
+        return pushes
 
     @staticmethod
     def _push_spec(
