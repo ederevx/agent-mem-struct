@@ -117,13 +117,16 @@ def make_git_shared(origin: Path, shared: Path) -> Path:
 
 def raw_invoke(
     home: Path, event: dict[str, object], *, canonical_root: Path | None = None,
-    config_home: Path | None = None, agent: str = "pi",
+    config_home: Path | None = None, agent: str = "pi", bridge: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """One hook event exactly as sent, with no test-side protocol around it."""
     command = [sys.executable, str(HOOK), "--agent", agent, "--home", str(home)]
     command.extend(("--canonical-root", str(canonical_root or home)))
     if config_home is not None:
         command.extend(("--config-home", str(config_home)))
+    if bridge:
+        # The transport a result-reporting host declares on its invocation.
+        command.append("--bridge-results")
     return subprocess.run(
         command, input=json.dumps(event), text=True, capture_output=True, check=False,
     )
@@ -152,6 +155,7 @@ def update_preview(result: subprocess.CompletedProcess[str]) -> dict | None:
 def invoke_pi(
     home: Path, event: dict[str, object], *, canonical_root: Path | None = None,
     config_home: Path | None = None, audited: bool = True, agent: str = "pi",
+    bridge: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run one hook event, completing the acknowledgement for a memory update.
 
@@ -166,14 +170,14 @@ def invoke_pi(
     if name != "MemoryUpdate" or not audited:
         return raw_invoke(
             home, event, canonical_root=canonical_root, config_home=config_home,
-            agent=agent,
+            agent=agent, bridge=bridge,
         )
     event = dict(event)
     event.setdefault("session_id", "pi-session")
     event.setdefault("turn_id", "turn-1")
     first = raw_invoke(
         home, event, canonical_root=canonical_root, config_home=config_home,
-        agent=agent,
+        agent=agent, bridge=bridge,
     )
     preview = update_preview(first)
     if preview is None:
@@ -642,10 +646,10 @@ class PiHookTests(unittest.TestCase):
         })
         rules = self.home / "RULES.md"
         rules.write_text("# Rules\n\nOne.\nTwo.\nThree.\nFour.\n", encoding="utf-8")
-        lines = len(rules.read_text(encoding="utf-8").splitlines())
-        self.assertEqual(lines, 6)
+        text = rules.read_text(encoding="utf-8")
+        lines = text.split("\n")[:-1]
         target = self.home / "memory" / "local" / "note.md"
-        # The read tool's call is not evidence of delivery.
+        # The read tool's call is not evidence of delivery, even for a bridge.
         invoke_pi(self.home, {
             "hook_event_name": "PreToolUse",
             "session_id": session,
@@ -653,8 +657,7 @@ class PiHookTests(unittest.TestCase):
             "tool_name": "read",
             "tool_input": {"path": str(rules)},
             "cwd": str(self.home),
-            "pi_bridge": True,
-        })
+        }, bridge=True)
         denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         # A first page is credited for exactly what it carried.
@@ -662,8 +665,8 @@ class PiHookTests(unittest.TestCase):
             "hook_event_name": "ReadDelivered",
             "session_id": session,
             "turn_id": "turn-1",
-            "path": str(rules), "start": 1, "end": 1, "total": lines,
-        })
+            "path": str(rules), "offset": 1, "text": lines[0],
+        }, bridge=True)
         denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertIn(str(rules), denied["permissionDecisionReason"])
@@ -672,12 +675,33 @@ class PiHookTests(unittest.TestCase):
             "hook_event_name": "ReadDelivered",
             "session_id": session,
             "turn_id": "turn-1",
-            "path": str(rules), "start": 2, "end": lines, "total": lines,
+            "path": str(rules), "offset": 2, "text": "\n".join(lines[1:]),
+        }, bridge=True)
+        # The other sources are still unread; this one no longer is.
+        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertNotIn(str(rules), denied["permissionDecisionReason"])
+
+    def test_a_delivery_without_a_bridge_transport_credits_nothing(self) -> None:
+        """Only a host that declares it reports results may be credited."""
+        session = "pi-delivery-undeclared"
+        invoke_pi(self.home, {
+            "hook_event_name": "PreMemory",
+            "session_id": session,
+            "turn_id": "turn-1",
         })
-        read_source_files(self.home, self.shared, session=session)
-        self.assertNotIn(str(rules), invoke_pi(self.home, self.write(
-            target, session
-        )).stdout)
+        rules = self.home / "RULES.md"
+        text = rules.read_text(encoding="utf-8")
+        answer = invoke_pi(self.home, {
+            "hook_event_name": "ReadDelivered",
+            "session_id": session,
+            "turn_id": "turn-1",
+            "path": str(rules), "offset": 1, "text": text,
+        })
+        self.assertEqual(json.loads(answer.stdout)["ok"], False)
+        target = self.home / "memory" / "local" / "note.md"
+        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        self.assertIn(str(rules), denied["permissionDecisionReason"])
 
     def test_a_delivery_that_disagrees_with_the_file_credits_nothing(self) -> None:
         session = "pi-delivery-bad"
@@ -687,80 +711,41 @@ class PiHookTests(unittest.TestCase):
             "turn_id": "turn-1",
         })
         rules = self.home / "RULES.md"
-        lines = len(rules.read_text(encoding="utf-8").splitlines())
-        for total in (lines + 1, 1):
-            invoke_pi(self.home, {
+        text = rules.read_text(encoding="utf-8")
+        # Text that is not this file's slice at that offset earns nothing.
+        for offset, delivered in ((1, "not this file\nat all"),
+                                  (2, text),
+                                  (len(text.split("\n")) + 5, "late")):
+            answer = invoke_pi(self.home, {
                 "hook_event_name": "ReadDelivered",
                 "session_id": session,
                 "turn_id": "turn-1",
-                "path": str(rules), "start": 1, "end": lines, "total": total,
-            })
-        # Nothing was credited, so the source is still named as unread.
+                "path": str(rules), "offset": offset, "text": delivered,
+            }, bridge=True)
+            self.assertEqual(json.loads(answer.stdout)["ok"], False, offset)
         target = self.home / "memory" / "local" / "note.md"
         denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertIn(str(rules), denied["permissionDecisionReason"])
 
-    def test_a_bridge_call_earns_no_tree_until_the_listing_is_delivered(self) -> None:
-        """The call that asks for a listing is not the listing."""
-        session = "pi-bridge-tree"
+    def test_a_source_rewritten_between_delivery_and_receipt_is_not_credited(self) -> None:
+        """The receipt binds to the bytes delivered, not to the path."""
+        session = "pi-delivery-race"
         invoke_pi(self.home, {
             "hook_event_name": "PreMemory",
             "session_id": session,
             "turn_id": "turn-1",
         })
-        read_source_files(self.home, self.shared, session=session)
-        lister = (
-            f'"{sys.executable}" "{REPO / "hooks" / "rm_tree.py"}" --list '
-            f'"{self.shared}"'
-        )
-        invoke_pi(self.home, {
-            "hook_event_name": "PreToolUse",
+        rules = self.home / "RULES.md"
+        delivered = "the text the model received\n"
+        rules.write_text("different bytes entirely\n", encoding="utf-8")
+        answer = invoke_pi(self.home, {
+            "hook_event_name": "ReadDelivered",
             "session_id": session,
             "turn_id": "turn-1",
-            "tool_name": "Bash",
-            "tool_input": {"command": lister},
-            "cwd": str(self.home),
-            "pi_bridge": True,
-        })
-        target = self.home / "memory" / "local" / "note.md"
-        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
-        self.assertEqual(denied["permissionDecision"], "deny")
-        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
-
-    def test_a_delivered_listing_records_the_tree_from_its_own_digest(self) -> None:
-        session = "pi-bridge-delivery"
-        invoke_pi(self.home, {
-            "hook_event_name": "PreMemory",
-            "session_id": session,
-            "turn_id": "turn-1",
-        })
-        read_source_files(self.home, self.shared, session=session)
-        sys.path.insert(0, str(REPO / "hooks"))
-        tree = load_hook_module("rm_tree").SharedTree(self.shared)
-        digest = tree.hash_entries(tree.entries())
-        target = self.home / "memory" / "local" / "note.md"
-        # A wrong root or a digest that is not one records nothing.
-        for root, value in ((self.temp / "elsewhere", digest),
-                            (self.shared, "not-a-digest"),
-                            (self.shared, digest[:-1])):
-            invoke_pi(self.home, {
-                "hook_event_name": "TreeRead",
-                "session_id": session,
-                "turn_id": "turn-1",
-                "shared_root": str(root),
-                "digest": value,
-            })
-            denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
-            self.assertEqual(denied["permissionDecision"], "deny", root)
-        invoke_pi(self.home, {
-            "hook_event_name": "TreeRead",
-            "session_id": session,
-            "turn_id": "turn-1",
-            "shared_root": str(self.shared),
-            "digest": digest,
-        })
-        self.assertEqual(invoke_pi(self.home, self.write(target, session)).stdout.strip(), "")
+            "path": str(rules), "offset": 1, "text": delivered,
+        }, bridge=True)
+        self.assertEqual(json.loads(answer.stdout)["ok"], False)
 
     # -- tree fallbacks ------------------------------------------------------
 
@@ -1331,6 +1316,18 @@ class ShellSegmentTests(unittest.TestCase):
         calls = self.calls('git commit -m "line one\nline two"')
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], ["-m", "line one\nline two"])
+
+    def test_an_empty_quoted_argument_survives(self) -> None:
+        self.assertEqual(
+            self.scan.MutationScanner._segments('git commit -m "" --allow-empty'),
+            [["git", "commit", "-m", "", "--allow-empty"]],
+        )
+
+    def test_a_double_quoted_escape_joins_its_argument(self) -> None:
+        self.assertEqual(
+            self.scan.MutationScanner._segments('echo "say \\"hi\\""'),
+            [["echo", 'say "hi"']],
+        )
 
     def test_an_escaped_newline_joins_the_lines(self) -> None:
         self.assertEqual(

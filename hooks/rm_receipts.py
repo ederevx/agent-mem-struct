@@ -39,11 +39,26 @@ class ReceiptTooLarge(OSError):
     """A receipt payload the reader would discard, refused before it replaces one."""
 
 
-def _read_is_complete(record: Any, digest: str) -> bool:
-    """Whether one read record credits the whole of the source at `digest`."""
+def _pi_lines(text: str) -> list[str]:
+    """The lines Pi's read tool indexes: one per LF, a final LF not a line."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _read_is_complete(record: Any, digest: str, *, verified_only: bool) -> bool:
+    """Whether one read record credits the whole of the source at `digest`.
+
+    A bare digest is a host whose reads this hook cannot observe; a host that
+    reports deliveries must show the coverage instead, because its calls alone
+    prove nothing.
+    """
     if isinstance(record, str):
-        return record == digest
+        return not verified_only and record == digest
     if not isinstance(record, dict) or record.get("digest") != digest:
+        return False
+    if record.get("verified") is not True:
         return False
     ranges = record.get("ranges")
     total = record.get("total")
@@ -64,13 +79,6 @@ def _merge_ranges(ranges: list[list[int]]) -> list[list[int]]:
             merged.append([start, end])
     return merged
 
-
-def _line_total(path: Path) -> int | None:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    return len(text.splitlines())
 
 
 class ConventionGate:
@@ -377,7 +385,7 @@ class ConventionGate:
             },
         )
 
-    def record_tree_digest(self, event: dict[str, Any], root: Any, digest: Any) -> None:
+    def record_tree_digest(self, event: dict[str, Any], root: Any, digest: Any) -> bool:
         """Record the tree a lister already delivered, from its own digest.
 
         The bridge reports the listing it actually returned, so the receipt is
@@ -386,16 +394,16 @@ class ConventionGate:
         """
         shared = self.state.shared_resolved
         if shared is None or digest is None:
-            return
+            return False
         text = str(digest).strip().lower()
         if len(text) != 64 or any(char not in "0123456789abcdef" for char in text):
-            return
+            return False
         if not isinstance(root, str) or not root.strip():
-            return
+            return False
         declared = os.path.normcase(str(shared.resolve(strict=False)))
         delivered = os.path.normcase(str(Path(root).expanduser().resolve(strict=False)))
         if delivered != declared:
-            return
+            return False
         current = self.read_receipt(event)
         sources = current.get("sources")
         reads = current.get("reads")
@@ -405,6 +413,7 @@ class ConventionGate:
             reads if isinstance(reads, dict) else {},
             tree={"root": declared, "digest": text},
         )
+        return True
 
     def clear_reads(self, event: dict[str, Any]) -> None:
         """Drop read and tree evidence after a compaction loses that context."""
@@ -497,7 +506,10 @@ class ConventionGate:
         for path in self.required_read_paths(event, scoped=scoped):
             digest = self._source_digest(path)
             key = os.path.normcase(str(path.resolve(strict=False)))
-            if digest is None or not _read_is_complete(recorded.get(key), digest):
+            verified_only = bool(event.get("pi_delivery"))
+            if digest is None or not _read_is_complete(
+                recorded.get(key), digest, verified_only=verified_only
+            ):
                 missing.append(path)
         return missing
 
@@ -512,7 +524,7 @@ class ConventionGate:
         if not isinstance(tool_input, dict):
             return
         cwd = Path(str(event.get("cwd") or os.getcwd())).expanduser()
-        if event.get("pi_bridge") and MutationScanner.tool_is_read(tool_name, tool_input):
+        if event.get("pi_delivery"):
             # This host reports what it delivered; crediting the call itself
             # would let a truncated read satisfy the requirement.
             return
@@ -545,34 +557,45 @@ class ConventionGate:
         self,
         event: dict[str, Any],
         path: Any,
-        start: Any,
-        end: Any,
-        total: Any,
-    ) -> None:
-        """Credit the range of one source a host reports it delivered.
+        offset: Any,
+        text: Any,
+    ) -> bool:
+        """Credit the range of one source a host delivered, after verification.
 
-        The ranges are merged per source, one-based and inclusive, keyed by the
-        digest of the bytes there now; the read is complete only when the union
-        reaches the file's last line. An unreadable source, a range that runs
-        past it, or a total that disagrees with it earns nothing.
+        The event carries the requested one-based offset and the exact source
+        lines it delivered. One snapshot of the source is read here, its slice
+        at that offset must equal the delivered text, and the digest and line
+        total are derived from that same snapshot, so a source that changed
+        between delivery and this call credits nothing. Only a coverage whose
+        union reaches the last line is a complete read.
         """
+        if not isinstance(text, str):
+            return False
+        try:
+            first = int(offset)
+        except (TypeError, ValueError):
+            return False
+        if first < 1:
+            return False
         source = Path(str(path or "")).expanduser()
         try:
             resolved = source.resolve(strict=False)
         except OSError:
-            return
+            return False
         if not self._is_convention_source(resolved):
-            return
-        digest = self._source_digest(resolved)
-        if digest is None:
-            return
+            return False
         try:
-            first, last, claimed = int(start), int(end), int(total)
-        except (TypeError, ValueError):
-            return
-        lines = _line_total(resolved)
-        if lines is None or first < 1 or last < first or claimed != lines:
-            return
+            snapshot = resolved.read_bytes()
+        except OSError:
+            return False
+        delivered = _pi_lines(text)
+        if not delivered:
+            return False
+        lines = _pi_lines(snapshot.decode("utf-8", errors="replace"))
+        last = first + len(delivered) - 1
+        if lines[first - 1: last] != delivered:
+            return False
+        digest = hashlib.sha256(snapshot).hexdigest()
         key = os.path.normcase(str(resolved))
         current = self.read_receipt(event)
         prior = current.get("reads")
@@ -587,11 +610,9 @@ class ConventionGate:
                     for item in stored
                     if isinstance(item, list) and len(item) == 2
                 ]
-        elif isinstance(previous, str) and previous == digest:
-            return  # already complete under the legacy form
-        ranges.append([first, min(last, lines)])
+        ranges.append([first, last])
         reads[key] = {"digest": digest, "ranges": _merge_ranges(ranges),
-                      "total": lines}
+                      "total": len(lines), "verified": True}
         sources = current.get("sources")
         tree = current.get("tree")
         self._store_receipt(
@@ -600,6 +621,7 @@ class ConventionGate:
             reads,
             tree=tree if isinstance(tree, dict) else None,
         )
+        return _read_is_complete(reads[key], digest, verified_only=True)
 
     def _digest(
         self, paths: list[Path]

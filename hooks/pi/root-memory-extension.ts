@@ -51,6 +51,13 @@ const PREMEMORY_TIMEOUT_MS = 30000;
 const MEMORYUPDATE_TIMEOUT_MS = 180000;
 const READ_TOOL_NAMES = new Set(["read", "read_file", "view"]);
 
+/** The lines Pi's read tool indexes: one per LF, a final LF not a line. */
+function piLines(text: string): string[] {
+	const lines = text.split("\n");
+	if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+	return lines;
+}
+
 /** The one-based line range a read result carried, and the file's own total.
  *  The result's truncation metadata says how many lines reached the model;
  *  without it the delivered text is counted. A file that cannot be read here
@@ -59,7 +66,7 @@ function deliveredRange(
 	event: any,
 	input: any,
 	path: string,
-): { start: number; end: number; total: number } | null {
+): { start: number; end: number; text: string; total: number } | null {
 	const offset = Number(input?.offset);
 	const start = Number.isInteger(offset) && offset > 0 ? offset : 1;
 	const truncation = event?.details?.truncation;
@@ -69,23 +76,22 @@ function deliveredRange(
 			.map((part: any) => String(part.text ?? ""))
 			.join("")
 		: "";
-	const counted = truncation && Number.isFinite(Number(truncation.outputLines))
-		? Number(truncation.outputLines)
-		: text
-			? text.replace(/(\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/).length
-			: 0;
-	if (!Number.isFinite(counted) || counted < 1) return null;
-	let total = 0;
+	let whole: string;
 	try {
-		const whole = readFileSync(path, "utf8");
-		total = whole
-			? whole.replace(/(\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/).length
-			: 0;
+		whole = readFileSync(path, "utf8");
 	} catch {
 		return null;
 	}
-	if (total < 1) return null;
-	return { start, end: Math.min(start + counted - 1, total), total };
+	const lines = piLines(whole);
+	const counted = truncation && Number.isFinite(Number(truncation.outputLines))
+		&& Number(truncation.outputLines) > 0
+		? Number(truncation.outputLines)
+		: piLines(text).length;
+	if (!Number.isFinite(counted) || counted < 1) return null;
+	const delivered = lines.slice(start - 1, start - 1 + counted);
+	if (delivered.length === 0) return null;
+	return { start, end: start + delivered.length - 1,
+		text: delivered.join("\n"), total: lines.length };
 }
 
 const MAX_INLINE_ENTRIES = 150;
@@ -96,6 +102,20 @@ const LISTER_TIMEOUT_MS = 30000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const INTERPRETER_NAME_RE = /^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?$/i;
 const INTERPRETER_FLAGS = new Set(["-I", "-B", "-E", "-S", "-u"]);
+
+/** Why the hook refused a delivered result, or null when it accepted it. */
+function receiptRefusal(result: { ok: boolean; stdout: string }): string | null {
+	if (!result.ok) return "the memory hook did not answer";
+	let verdict: { ok?: unknown; reason?: unknown };
+	try {
+		verdict = JSON.parse(result.stdout.trim().split("\n").pop() ?? "");
+	} catch {
+		return "the memory hook answered nothing";
+	}
+	if (verdict?.ok === true) return null;
+	const reason = typeof verdict?.reason === "string" ? verdict.reason.trim() : "";
+	return reason || "the delivery was refused";
+}
 
 /** Decodes collected output chunks in one pass; decoding per chunk would
  *  split a multi-byte UTF-8 sequence at a stream buffer boundary and corrupt
@@ -593,11 +613,17 @@ export class RootMemoryBridge {
 					windowsHide: true,
 					signal,
 				},
-				(error, stdout, stderr) => {
-					if (!error) this.creditDeliveredTree(root, stdout);
+				async (error, stdout, stderr) => {
+					// The receipt is written before the tool reports success, so
+					// the next gated call cannot race a listing already shown.
+					const refusal = error ? null : await this.creditDeliveredTree(root, stdout);
+					const note = error || refusal === null
+						? (error ? `${stderr || error}` : stdout)
+						: stdout + `\nagent-mem-struct: this listing was not credited ` +
+							`(${refusal}); the shared structure is still unread.\n`;
 					resolve({
 						isError: Boolean(error),
-						content: [{ type: "text", text: error ? `${stderr || error}` : stdout }],
+						content: [{ type: "text", text: note }],
 						details: {},
 					});
 				},
@@ -610,15 +636,16 @@ export class RootMemoryBridge {
 	 *  the receipt is bound to that snapshot instead of to a second read; a
 	 *  header the bridge cannot read, a failure, or an oversized output earns
 	 *  nothing. */
-	private creditDeliveredTree(root: string, stdout: string): void {
+	private async creditDeliveredTree(root: string, stdout: string): Promise<string | null> {
 		const header = stdout.split("\n", 1)[0] ?? "";
 		const match = /^# shared: .*  entries: \d+  sha256: ([0-9a-f]{64})$/.exec(header);
-		if (!match) return;
-		void this.callHook(
+		if (!match) return "the listing carries no digest";
+		const credit = await this.callHook(
 			"TreeRead",
 			{ shared_root: root, digest: match[1] },
 			DEFAULT_TIMEOUT_MS,
-		).catch(() => undefined);
+		);
+		return receiptRefusal(credit);
 	}
 
 	/** The most recent host context. The session identity and the branch live on
@@ -662,9 +689,6 @@ export class RootMemoryBridge {
 			hook_event_name: eventName,
 			session_id: session,
 			turn_id: this.turnId,
-			// This host sees the tool results, so the tree is credited from the
-			// listing it delivered, never from the call that asked for one.
-			pi_bridge: true,
 			...extra,
 		});
 	}
@@ -687,6 +711,9 @@ export class RootMemoryBridge {
 					"--home", this.config.memoryHome,
 					"--config-home", this.config.configHome,
 					"--canonical-root", this.config.canonicalRoot,
+					// This transport reports the results it delivered, so the
+					// hook credits only those and never the call that asked.
+					"--bridge-results",
 				],
 				{ stdio: ["pipe", "pipe", "pipe"] },
 			);
@@ -869,12 +896,24 @@ export class RootMemoryBridge {
 		const absolute = resolvePath(String(ctx?.cwd ?? process.cwd()), path);
 		const delivered = deliveredRange(event, input, absolute);
 		if (delivered === null) return undefined;
-		void this.callHook(
+		// Awaited: a receipt that landed after the next gated call would let
+		// that call be refused for a read the model has already seen.
+		const credit = await this.callHook(
 			"ReadDelivered",
-			{ path: absolute, start: delivered.start, end: delivered.end,
-				total: delivered.total },
+			{ path: absolute, offset: delivered.start, text: delivered.text },
 			DEFAULT_TIMEOUT_MS,
-		).catch(() => undefined);
+		);
+		const refusal = receiptRefusal(credit);
+		if (refusal !== null) {
+			return {
+				content: [
+					...(Array.isArray(event?.content) ? event.content : []),
+					{ type: "text", text:
+						`agent-mem-struct: this read was not credited (${refusal}); ` +
+						"the source is still unread for the convention gate." },
+				],
+			};
+		}
 		return undefined;
 	}
 

@@ -71,6 +71,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--home", required=True)
     parser.add_argument("--config-home")
     parser.add_argument("--canonical-root")
+    parser.add_argument(
+        "--bridge-results", action="store_true",
+        help="this host reports the results it delivered; credit only those",
+    )
     return parser.parse_args()
 
 
@@ -147,7 +151,7 @@ def main() -> int:
         cwd = Path(str(event.get("cwd") or os.getcwd())).expanduser()
         # A bridge reports the listing it delivered through `TreeRead`; only a
         # host whose reads this hook cannot see is credited before the call.
-        bridge = bool(event.get("pi_bridge"))
+        bridge = bool(getattr(args, "bridge_results", False))
         lister_root = MutationScanner.lister_invocation(
             tool_name, tool_input, cwd, Path(__file__).resolve().parent / "rm_tree.py"
         )
@@ -187,21 +191,27 @@ def main() -> int:
         dispatcher.handle_pretool(event, state)
         return 0
 
-    if event_name == "ReadDelivered":
+    if event_name in {"ReadDelivered", "TreeRead"}:
+        if not getattr(args, "bridge_results", False):
+            # Only a transport that declares itself a result-reporting host
+            # may credit from a result; anything else is refused here.
+            print(json.dumps({"ok": False, "reason": "no delivery transport"}))
+            return 0
+        event["pi_delivery"] = True
         try:
-            gate.record_read_delivery(
-                event, event.get("path"), event.get("start"), event.get("end"),
-                event.get("total"),
-            )
-        except (OSError, ValueError):
-            pass
-        return 0
-
-    if event_name == "TreeRead":
-        try:
-            gate.record_tree_digest(event, event.get("shared_root"), event.get("digest"))
-        except (OSError, ValueError):
-            pass
+            if event_name == "ReadDelivered":
+                ok = gate.record_read_delivery(
+                    event, event.get("path"), event.get("offset"),
+                    event.get("text"),
+                )
+                reason = "" if ok else "the delivered lines do not match the source"
+            else:
+                ok = gate.record_tree_digest(
+                    event, event.get("shared_root"), event.get("digest"))
+                reason = "" if ok else "the root or digest is not the declared one"
+        except (OSError, ValueError) as exc:
+            ok, reason = False, str(exc)
+        print(json.dumps({"ok": bool(ok), "reason": reason}))
         return 0
 
     if event_name in {"SessionStart", "UserPromptSubmit", "SubagentStart"}:
