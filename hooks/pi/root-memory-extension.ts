@@ -553,13 +553,32 @@ export class RootMemoryBridge {
 					windowsHide: true,
 					signal,
 				},
-				(error, stdout, stderr) => resolve({
-					isError: Boolean(error),
-					content: [{ type: "text", text: error ? `${stderr || error}` : stdout }],
-					details: {},
-				}),
+				(error, stdout, stderr) => {
+					if (!error) this.creditDeliveredTree(root, stdout);
+					resolve({
+						isError: Boolean(error),
+						content: [{ type: "text", text: error ? `${stderr || error}` : stdout }],
+						details: {},
+					});
+				},
 			);
 		});
+	}
+
+	/** Credits the shared-tree read the lister actually delivered.
+	 *  The listing's header carries the digest of the snapshot it rendered, so
+	 *  the receipt is bound to that snapshot instead of to a second read; a
+	 *  header the bridge cannot read, a failure, or an oversized output earns
+	 *  nothing. */
+	private creditDeliveredTree(root: string, stdout: string): void {
+		const header = stdout.split("\n", 1)[0] ?? "";
+		const match = /^# shared: .*  entries: \d+  sha256: ([0-9a-f]{64})$/.exec(header);
+		if (!match) return;
+		void this.callHook(
+			"TreeRead",
+			{ shared_root: root, digest: match[1] },
+			DEFAULT_TIMEOUT_MS,
+		).catch(() => undefined);
 	}
 
 	/** The most recent host context. The session identity and the branch live on
@@ -603,6 +622,9 @@ export class RootMemoryBridge {
 			hook_event_name: eventName,
 			session_id: session,
 			turn_id: this.turnId,
+			// This host sees the tool results, so the tree is credited from the
+			// listing it delivered, never from the call that asked for one.
+			pi_bridge: true,
 			...extra,
 		});
 	}

@@ -298,8 +298,9 @@ class ConventionGate:
         if tree is not None:
             primary = self.state.lister_command or f"find {tree} -print"
             lines.append(
-                f"- shared structure: run `{primary}` "
-                f"(fallback: `tree {tree}` or `find {tree} -print`)"
+                f"- shared structure: run `{primary}`, or call `rm_tree_exec` "
+                f"with that command; only a listing that is fully delivered "
+                "counts"
             )
         lines.append("Then retry the same action.")
         return "\n".join(lines)
@@ -340,6 +341,35 @@ class ConventionGate:
                 "root": os.path.normcase(str(shared.resolve(strict=False))),
                 "digest": digest,
             },
+        )
+
+    def record_tree_digest(self, event: dict[str, Any], root: Any, digest: Any) -> None:
+        """Record the tree a lister already delivered, from its own digest.
+
+        The bridge reports the listing it actually returned, so the receipt is
+        bound to that snapshot instead of to a second read of a tree that may
+        have moved between the two.
+        """
+        shared = self.state.shared_resolved
+        if shared is None or digest is None:
+            return
+        text = str(digest).strip().lower()
+        if len(text) != 64 or any(char not in "0123456789abcdef" for char in text):
+            return
+        if not isinstance(root, str) or not root.strip():
+            return
+        declared = os.path.normcase(str(shared.resolve(strict=False)))
+        delivered = os.path.normcase(str(Path(root).expanduser().resolve(strict=False)))
+        if delivered != declared:
+            return
+        current = self.read_receipt(event)
+        sources = current.get("sources")
+        reads = current.get("reads")
+        self._store_receipt(
+            event,
+            sources if isinstance(sources, dict) else {},
+            reads if isinstance(reads, dict) else {},
+            tree={"root": declared, "digest": text},
         )
 
     def clear_reads(self, event: dict[str, Any]) -> None:

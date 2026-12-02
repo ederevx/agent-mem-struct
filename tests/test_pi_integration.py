@@ -577,7 +577,7 @@ class PiHookTests(unittest.TestCase):
         }
         denied = self.output(invoke_pi(self.home, event))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
-        self.assertIn(f"tree {self.shared}", denied["permissionDecisionReason"])
+        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
 
     def test_embedded_script_read_records_the_source(self) -> None:
         root = self.home / "memory" / "MEMORY.md"
@@ -628,9 +628,70 @@ class PiHookTests(unittest.TestCase):
             })
         denied = self.output(invoke_pi(self.home, self.write(target)))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
-        self.assertIn(f"tree {self.shared}", denied["permissionDecisionReason"])
+        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
         record_tree_pi(self.home, self.shared, escape=True)
         self.assertEqual(invoke_pi(self.home, self.write(target)).stdout.strip(), "")
+
+    def test_a_bridge_call_earns_no_tree_until_the_listing_is_delivered(self) -> None:
+        """The call that asks for a listing is not the listing."""
+        session = "pi-bridge-tree"
+        invoke_pi(self.home, {
+            "hook_event_name": "PreMemory",
+            "session_id": session,
+            "turn_id": "turn-1",
+        })
+        read_source_files(self.home, self.shared, session=session)
+        lister = (
+            f'"{sys.executable}" "{REPO / "hooks" / "rm_tree.py"}" --list '
+            f'"{self.shared}"'
+        )
+        invoke_pi(self.home, {
+            "hook_event_name": "PreToolUse",
+            "session_id": session,
+            "turn_id": "turn-1",
+            "tool_name": "Bash",
+            "tool_input": {"command": lister},
+            "cwd": str(self.home),
+            "pi_bridge": True,
+        })
+        target = self.home / "memory" / "local" / "note.md"
+        denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
+
+    def test_a_delivered_listing_records_the_tree_from_its_own_digest(self) -> None:
+        session = "pi-bridge-delivery"
+        invoke_pi(self.home, {
+            "hook_event_name": "PreMemory",
+            "session_id": session,
+            "turn_id": "turn-1",
+        })
+        read_source_files(self.home, self.shared, session=session)
+        sys.path.insert(0, str(REPO / "hooks"))
+        tree = load_hook_module("rm_tree").SharedTree(self.shared)
+        digest = tree.hash_entries(tree.entries())
+        target = self.home / "memory" / "local" / "note.md"
+        # A wrong root or a digest that is not one records nothing.
+        for root, value in ((self.temp / "elsewhere", digest),
+                            (self.shared, "not-a-digest"),
+                            (self.shared, digest[:-1])):
+            invoke_pi(self.home, {
+                "hook_event_name": "TreeRead",
+                "session_id": session,
+                "turn_id": "turn-1",
+                "shared_root": str(root),
+                "digest": value,
+            })
+            denied = self.output(invoke_pi(self.home, self.write(target, session)))["hookSpecificOutput"]
+            self.assertEqual(denied["permissionDecision"], "deny", root)
+        invoke_pi(self.home, {
+            "hook_event_name": "TreeRead",
+            "session_id": session,
+            "turn_id": "turn-1",
+            "shared_root": str(self.shared),
+            "digest": digest,
+        })
+        self.assertEqual(invoke_pi(self.home, self.write(target, session)).stdout.strip(), "")
 
     # -- tree fallbacks ------------------------------------------------------
 
@@ -720,41 +781,40 @@ class PiHookTests(unittest.TestCase):
         for index, (label, command, tool_name, cwd, required) in enumerate((
             (
                 "a tree of another directory",
-                f"tree {elsewhere}", "Bash", None, (f"tree {self.shared}",),
+                f"tree {elsewhere}", "Bash", None, (str(self.shared),),
             ),
             (
                 "a depth-limited tree",
-                f"tree -L 2 {self.shared}", "Bash", None, (f"tree {self.shared}",),
+                f"tree -L 2 {self.shared}", "Bash", None, (str(self.shared),),
             ),
             (
                 "a `find` with an extra operand",
-                f"find {self.shared} extra", "Bash", None, (f"tree {self.shared}",),
+                f"find {self.shared} extra", "Bash", None, (str(self.shared),),
             ),
             (
                 "an `ls` without hidden files",
-                f'ls -R "{self.shared}"', "Bash", None,
-                (f"tree {self.shared}", f"find {self.shared} -print"),
+                f'ls -R "{self.shared}"', "Bash", None, (str(self.shared),),
             ),
             (
                 "a Windows tree without `/F`",
-                f"tree.com {self.shared}", "Bash", None, (f"tree {self.shared}",),
+                f"tree.com {self.shared}", "Bash", None, (str(self.shared),),
             ),
             (
                 "a tree with a rejected trailing flag",
-                f'tree "{self.shared}" -L 2', "Bash", None, (f"tree {self.shared}",),
+                f'tree "{self.shared}" -L 2', "Bash", None, (str(self.shared),),
             ),
             (
                 "a POSIX `tree /a`",
-                "tree /a", "Bash", self.shared, (f"tree {self.shared}",),
+                "tree /a", "Bash", self.shared, (str(self.shared),),
             ),
             (
                 "a POSIX `tree /f`",
-                "tree /f", "Bash", self.shared, (f"tree {self.shared}",),
+                "tree /f", "Bash", self.shared, (str(self.shared),),
             ),
             (
                 "a `Get-ChildItem` without `-Force`",
                 f'Get-ChildItem -Recurse "{self.shared}"', "PowerShell", None,
-                (f"tree {self.shared}",),
+                (str(self.shared),),
             ),
         )):
             with self.subTest(label):
@@ -785,7 +845,7 @@ class PiHookTests(unittest.TestCase):
             reason = self.denied_structure_reason(
                 invoke_pi(self.home, self.write(target, session)).stdout.strip()
             )
-            self.assertIn(f"tree {self.shared}", reason)
+            self.assertIn(str(self.shared), reason)
 
     def test_cd_into_the_shared_tree_records_the_read(self) -> None:
         for index, (label, command) in enumerate((
@@ -873,7 +933,7 @@ class PiHookTests(unittest.TestCase):
         denied = self.output(invoke_pi(self.home, self.write(target)))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertIn(str(self.home / "memory" / "MEMORY.md"), denied["permissionDecisionReason"])
-        self.assertIn(f"tree {self.shared}", denied["permissionDecisionReason"])
+        self.assertIn(str(self.shared), denied["permissionDecisionReason"])
 
     def test_pre_memory_pulls_shared_and_records_a_session_receipt(self) -> None:
         origin = self.temp / "origin.git"

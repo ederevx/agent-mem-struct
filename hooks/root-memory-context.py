@@ -59,6 +59,7 @@ SUPPORTED_EVENTS = {
     "PreToolUse",
     "PreMemory",
     "MemoryUpdate",
+    "TreeRead",
     "Stop",
 }
 
@@ -143,15 +144,19 @@ def main() -> int:
         if not isinstance(tool_input, dict):
             return 0
         cwd = Path(str(event.get("cwd") or os.getcwd())).expanduser()
+        # A bridge reports the listing it delivered through `TreeRead`; only a
+        # host whose reads this hook cannot see is credited before the call.
+        bridge = bool(event.get("pi_bridge"))
         lister_root = MutationScanner.lister_invocation(
             tool_name, tool_input, cwd, Path(__file__).resolve().parent / "rm_tree.py"
         )
         if lister_root is not None:
             # The protocol's own bounded lister is the acquisition itself.
-            try:
-                gate.record_tree(event, lister_root)
-            except (OSError, ValueError):
-                pass
+            if not bridge:
+                try:
+                    gate.record_tree(event, lister_root)
+                except (OSError, ValueError):
+                    pass
             return 0
         gated = MutationScanner.tool_requires_acknowledgment(tool_name, tool_input)
         is_structure, structure_target, structure_clean = MutationScanner.shell_structure_read(
@@ -160,7 +165,7 @@ def main() -> int:
         if is_structure and structure_clean:
             # A complete structure read is the acquisition itself; never gate
             # it. A compound or mutating line is not granted this bypass.
-            if structure_target is not None:
+            if structure_target is not None and not bridge:
                 try:
                     gate.record_tree(event, structure_target)
                 except (OSError, ValueError):
@@ -179,6 +184,13 @@ def main() -> int:
         if reading or not gated:
             return 0
         dispatcher.handle_pretool(event, state)
+        return 0
+
+    if event_name == "TreeRead":
+        try:
+            gate.record_tree_digest(event, event.get("shared_root"), event.get("digest"))
+        except (OSError, ValueError):
+            pass
         return 0
 
     if event_name in {"SessionStart", "UserPromptSubmit", "SubagentStart"}:
