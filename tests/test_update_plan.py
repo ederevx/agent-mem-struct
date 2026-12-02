@@ -336,6 +336,45 @@ class PlanFreshnessTests(InProcess):
         second = updater.prepare(request)
         self.assertEqual(first.matches(second), (True, ""))
 
+    def test_a_partial_worktree_publication_reports_the_landed_commit(self) -> None:
+        """The first worktree commits; the second fails; both are reported."""
+        first, second = self.temp / "one", self.temp / "two"
+        for root in (first, second):
+            root.mkdir()
+            self.git("init", "-b", "main", cwd=root)
+            (root / "a.md").write_text("a\n", encoding="utf-8")
+            self.git("add", "-A", cwd=root)
+            self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit",
+                     "-m", "seed", cwd=root)
+        plan = type("Plan", (), {
+            "publish_paths": [first / "a.md", second / "a.md"],
+            "commit_message": "memory: publish\n\nPublishes.",
+            "result": update_module.UpdateResult(ok=True, operation="commit"),
+            "effects": [],
+        })()
+        landed = type("Outcome", (), {
+            "conflict": None, "note": "", "sha": "f" * 40,
+        })()
+        failed = type("Outcome", (), {
+            "conflict": {"code": "nothing-to-commit",
+                         "message": "nothing to commit in this worktree",
+                         "fix": "make a change"},
+            "note": "", "sha": None,
+        })()
+        updater = self.updater()
+        with mock.patch.object(
+            update_module.CommitPublisher, "publish",
+            side_effect=[landed, failed],
+        ), mock.patch.object(
+            update_module.MemoryUpdater, "attest", return_value=([], None)
+        ):
+            answer = updater.publish_worktree(plan)
+        self.assertTrue(answer.ok, answer.text())
+        self.assertEqual(answer.conflicts, [])
+        self.assertIn("f" * 40, answer.note)
+        self.assertIn("nothing to commit in this worktree", answer.note)
+        self.assertIn("Inspect these commits", answer.note)
+
     def test_a_partial_publication_names_every_landed_commit(self) -> None:
         """A later failure reports each commit that landed, not just the last."""
         updater = self.updater()
