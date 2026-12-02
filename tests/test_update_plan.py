@@ -336,6 +336,30 @@ class PlanFreshnessTests(InProcess):
         second = updater.prepare(request)
         self.assertEqual(first.matches(second), (True, ""))
 
+    def test_a_published_commit_survives_a_failed_attestation(self) -> None:
+        """The push already landed, so a later check must not ask for a retry.
+
+        A retry-style conflict would invite the same text a second time; the
+        report names the commit instead.
+        """
+        verify = load("rm_verify")
+        report = verify.Attestation(
+            conflicts=[{"code": "publish-not-verified",
+                        "message": "the worktree differs from the push",
+                        "fix": "inspect it"}]
+        )
+        self.leaf.write_text("# Note\n\nhand edit\n", encoding="utf-8")
+        with mock.patch.object(
+            update_module.PublishAttestation, "attest", return_value=report
+        ):
+            result = self.admit(self.commit_request())
+        self.assertTrue(result.ok, result.text())
+        self.assertEqual(result.conflicts, [])
+        self.assertIn(str(self.leaf), result.changed)
+        self.assertIn("Published ", result.note)
+        self.assertIn("Inspect that commit before making a further update.", result.note)
+        self.assertIn("the worktree differs from the push", result.note)
+
     def test_a_changed_target_is_refused_and_never_materialized(self) -> None:
         def mutate() -> None:
             self.leaf.write_text("# Note\n\nan edit after the assessment\n", encoding="utf-8")

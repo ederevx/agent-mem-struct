@@ -551,9 +551,9 @@ class MemoryUpdater:
                 [(raw, text) for raw, text in result.appended if under(Path(raw), shared)],
             )
             if conflict is not None:
-                return self.conflict(
-                    operation, conflict["code"], conflict["message"], fix=conflict["fix"]
-                )
+                # The push already landed: re-calling the mutation would write
+                # the same text twice, so the report names the commit instead.
+                return self.published(operation, outcome.sha, conflict, result)
             verified.extend(lines)
         return self.ok(
             operation,
@@ -1098,8 +1098,11 @@ class MemoryUpdater:
                     Path(root), outcome.sha, group, appended_groups.get(root, [])
                 )
                 if conflict is not None:
-                    return self.conflict(
-                        "commit", conflict["code"], conflict["message"], fix=conflict["fix"]
+                    # Everything before this group is published; report each
+                    # commit that landed rather than invite a second write.
+                    return self.published(
+                        "commit", outcome.sha, conflict, result,
+                        changed=changed, note=" ".join(notes),
                     )
                 verified.extend(lines)
         return self.ok(
@@ -1160,6 +1163,39 @@ class MemoryUpdater:
             if path not in seen:
                 seen.append(path)
         return seen
+
+    def published(
+        self,
+        operation: str,
+        sha: str,
+        conflict: dict[str, str],
+        result: Any,
+        changed: list[str] | None = None,
+        note: str = "",
+    ) -> UpdateResult:
+        """Report a commit that landed, whose attestation then failed.
+
+        The mutation must not run again: the text names the commit, so the
+        operator inspects what was published before touching it.
+        """
+        reason = conflict.get("message") or conflict.get("code") or "unknown"
+        return UpdateResult(
+            ok=True,
+            operation=operation,
+            changed=changed if changed is not None else getattr(result, "changed", []),
+            created=getattr(result, "created", []),
+            note=" ".join(
+                part
+                for part in (
+                    note,
+                    getattr(result, "note", ""),
+                    f"Published {sha}. Post-publication attestation failed: {reason} "
+                    "Inspect that commit before making a further update.",
+                )
+                if part
+            ),
+            appended=getattr(result, "appended", []),
+        )
 
     def attest(
         self,
