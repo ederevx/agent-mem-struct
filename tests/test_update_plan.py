@@ -347,6 +347,14 @@ class PlanFreshnessTests(InProcess):
             "an edit after the assessment", self.leaf.read_text(encoding="utf-8")
         )
 
+    def test_an_abandoned_staging_temporary_is_refused_before_publication(self):
+        abandoned = self.leaf.with_name(self.leaf.name + ".tmp.4242")
+        abandoned.write_text("# Note\n\nhalf a write\n", encoding="utf-8")
+        result = self.admit(self.commit_request())
+        self.assertEqual(self.code(result), "staging-temporary", result)
+        self.assertIn(abandoned.name, result.conflicts[0]["message"])
+        self.assertIn("remove it", result.conflicts[0]["fix"])
+
     def test_a_changed_governing_document_is_refused_and_never_materialized(
         self,
     ) -> None:

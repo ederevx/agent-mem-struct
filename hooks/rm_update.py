@@ -52,7 +52,7 @@ from rm_git import GitWorktree, QUERY_BUDGET
 from rm_control import RootControl, RootState
 from rm_lint import MessageLint
 from rm_sources import GoverningSources, SourceError
-from rm_support import under
+from rm_support import is_staging_temporary, staging_temporary, under
 from rm_update_plan import (
     ABSENT,
     DELETE,
@@ -726,6 +726,27 @@ class MemoryUpdater:
             if self.tree.exists(log) and self.dirty(log, dirty):
                 targets.append(log)
         else:
+            # A killed updater leaves its staging temporary beside the leaf it
+            # was writing. It is not memory, so a pathless commit must not
+            # select it; the file is named and left for a human to remove.
+            abandoned = sorted(
+                (
+                    path
+                    for path in (Path(item) for item in dirty)
+                    if is_staging_temporary(path)
+                    and edits.previous_body(path) is None
+                ),
+                key=str,
+            )
+            if abandoned:
+                return self.conflict(
+                    "commit",
+                    "staging-temporary",
+                    f"A staging temporary an interrupted write left behind is "
+                    f"still in the memory tree: {abandoned[0]}. It is not a "
+                    "memory leaf and must not be published.",
+                    f"Inspect {abandoned[0]} and remove it, then retry the commit.",
+                )
             targets = [Path(item) for item in dirty]
         dirty_targets = sorted(
             (path for path in targets if self.dirty(path, dirty)), key=str
@@ -1649,7 +1670,7 @@ class MemoryUpdater:
             unchanged = False
         if unchanged:
             return
-        temporary = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+        temporary = staging_temporary(path)
         try:
             temporary.write_bytes(data)
             os.replace(temporary, path)
