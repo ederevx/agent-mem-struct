@@ -4,6 +4,19 @@ Delta history for the memory protocol. Each entry documents what changed and
 why, while `STRUCTURE.md` and `RULES.md` describe only the current model and
 current mandatory behavior.
 
+## 2026-12-03T16:24:29-05:00 - a bridged host's delivery stamp is transport, not a request field
+
+The 2026-12-01 change stamped `pi_delivery` onto every event a bridged host
+sends, so the receipts credit only delivered reads, but `memory_update`
+validates that event as its request and did not list the stamp among its
+transport fields. Every `memory_update` from a Pi-hosted session was therefore
+refused as `bad-request: unknown request fields: pi_delivery` before anything
+ran. The stamp is now transport metadata beside `session_id` and `budget_ms`,
+outside the audited intent, and the hook always sets it from the trusted
+`--bridge-results` invocation, so a value sent in the tool parameters never
+survives. A bridged-invocation test covers the path the unbridged suite could
+not reach.
+
 ## 2026-12-01T22:29:27-05:00 - credit evidence only for what was delivered
 
 Four gates credited a call instead of its evidence. A Pi read was complete when
