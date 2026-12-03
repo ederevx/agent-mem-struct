@@ -145,8 +145,8 @@ def main() -> int:
 
     # One decision, taken from the trusted invocation, covers every event:
     # a reporting host's calls never earn credit, only its deliveries do.
-    if getattr(args, "bridge_results", False):
-        event["pi_delivery"] = True
+    # Always overwritten, so a value in the tool parameters cannot survive.
+    event["pi_delivery"] = bool(getattr(args, "bridge_results", False))
 
     if event_name == "PreToolUse":
         tool_name = str(event.get("tool_name") or "")

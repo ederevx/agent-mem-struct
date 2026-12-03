@@ -96,6 +96,9 @@ TRANSPORT_FIELDS = frozenset({
     "hook_event_name", "hookEventName", "session_id", "turn_id", "agent_id",
     "agentId", "cwd", "transcript_path", "stop_hook_active", "stopHookActive",
     "budget_ms",
+    # Stamped by root-memory-context.py from the trusted --bridge-results
+    # invocation; it only tightens read crediting (rm_receipts).
+    "pi_delivery",
 })
 
 

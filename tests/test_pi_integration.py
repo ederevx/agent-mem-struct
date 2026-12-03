@@ -2844,6 +2844,22 @@ class MemoryUpdateAcknowledgementTests(unittest.TestCase):
         self.assertIn("unknown request fields: checklist", text)
         self.assertFalse((self.local / "nodes" / "note.md").exists())
 
+    def test_the_bridge_stamp_is_transport_and_not_a_caller_field(self) -> None:
+        # A result-reporting host stamps pi_delivery on every event it sends;
+        # the updater reads it as transport metadata, never as a request field.
+        result = raw_invoke(
+            self.home,
+            self.event(
+                operation="commit",
+                commit_message="memory: publish nothing\n\nNothing is staged.",
+            ),
+            bridge=True,
+        )
+        self.assertEqual(result.returncode, 0, self.text(result))
+        text = self.text(result)
+        self.assertNotIn("unknown request fields", text)
+        self.assertIn("nothing-to-commit", text)
+
     def test_a_change_free_mutation_needs_no_acknowledgement(self) -> None:
         result = self.submit(
             operation="commit",
