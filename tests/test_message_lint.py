@@ -639,7 +639,7 @@ class PushGateTests(unittest.TestCase):
     def test_two_pushes_in_one_call_are_denied(self) -> None:
         """Only the first push could be linted here, so the call is refused."""
         body = self.decision(
-            self.push(f"git push origin main\ngit -C {self.clone} push origin main")
+            self.push(f'git push origin main\ngit -C "{self.clone}" push origin main')
         )
         self.assertEqual(body.get("permissionDecision"), "deny")
         self.assertIn("one call may push once", body["permissionDecisionReason"])
@@ -665,13 +665,13 @@ class PushGateTests(unittest.TestCase):
                 self.assertIn(sha[:12], reason)
                 self.assertIn("reword with one -F payload", reason)
         for label, command, cwd in (
-            ("a `-C` push", f"git -C {self.clone} push origin main", self.home),
+            ("a `-C` push", f'git -C "{self.clone}" push origin main', self.home),
             ("a bare push", "git push", None),
-            ("a bare `-C` push", f"git -C {self.clone} push", self.home),
+            ("a bare `-C` push", f'git -C "{self.clone}" push', self.home),
             ("a chained push", "git push origin main && git status", None),
             (
                 "a `cd` then a push",
-                f"cd {self.clone} && git push origin HEAD:main",
+                f'cd "{self.clone}" && git push origin HEAD:main',
                 self.home,
             ),
         ):

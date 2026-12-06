@@ -645,7 +645,8 @@ class PiHookTests(unittest.TestCase):
             "turn_id": "turn-1",
         })
         rules = self.home / "RULES.md"
-        rules.write_text("# Rules\n\nOne.\nTwo.\nThree.\nFour.\n", encoding="utf-8")
+        rules.write_text("# Rules\n\nOne.\nTwo.\nThree.\nFour.\n",
+                         encoding="utf-8", newline="\n")
         text = rules.read_text(encoding="utf-8")
         lines = text.split("\n")[:-1]
         target = self.home / "memory" / "local" / "note.md"

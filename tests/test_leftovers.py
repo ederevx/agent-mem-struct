@@ -313,7 +313,7 @@ class LeftoverHookTests(unittest.TestCase):
             "session_id": "session-1",
             "cwd": str(self.home),
             "tool_name": "Bash",
-            "tool_input": {"command": f"git -C {self.repo} commit --allow-empty -m x"},
+            "tool_input": {"command": f'git -C "{self.repo}" commit --allow-empty -m x'},
         }, environment=self.env)
 
     def session_start(self, source: str = "startup") -> str:
@@ -339,7 +339,7 @@ class LeftoverHookTests(unittest.TestCase):
             "cwd": str(self.home),
             "tool_name": "Bash",
             "tool_input": {
-                "command": f"cd {self.repo} && git add -A && git commit --allow-empty -m x"
+                "command": f'cd "{self.repo}" && git add -A && git commit --allow-empty -m x'
             },
         }, environment=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
