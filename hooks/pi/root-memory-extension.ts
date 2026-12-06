@@ -638,7 +638,7 @@ export class RootMemoryBridge {
 	 *  header the bridge cannot read, a failure, or an oversized output earns
 	 *  nothing. */
 	private async creditDeliveredTree(root: string, stdout: string): Promise<string | null> {
-		const header = stdout.split("\n", 1)[0] ?? "";
+		const header = (stdout.split("\n", 1)[0] ?? "").replace(/\r$/, "");
 		const match = /^# shared: .*  entries: \d+  sha256: ([0-9a-f]{64})$/.exec(header);
 		if (!match) return "the listing carries no digest";
 		const credit = await this.serialize(() => this.callHook(
