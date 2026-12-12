@@ -19,7 +19,7 @@ from rm_ledger import RepoLedger
 LEFTOVER_SECONDS = 2.0
 LEFTOVER_MAX_SCRATCH = 10
 LEFTOVER_SAMPLES = 3
-SCRATCH_MIN_AGE = 24 * 60 * 60
+SCRATCH_MIN_AGE_SECONDS = 24 * 60 * 60
 HEADER = "LEFTOVERS from earlier sessions (report only; resolve them or tell the user):"
 
 
@@ -126,7 +126,7 @@ class LeftoverReport:
             except OSError:
                 continue
             age = now - info.st_mtime
-            if age > SCRATCH_MIN_AGE:
+            if age > SCRATCH_MIN_AGE_SECONDS:
                 stale.append((age, child.name))
         stale.sort(key=lambda item: item[0], reverse=True)
         lines = [
@@ -139,7 +139,7 @@ class LeftoverReport:
 
     @staticmethod
     def _scratch_line(root: Path, age: float, name: str) -> str:
-        days = int(age // SCRATCH_MIN_AGE)
+        days = int(age // SCRATCH_MIN_AGE_SECONDS)
         return (
             f"- {root / name}: {days} days old (may belong to another agent; "
             "never delete another agent's directory)"

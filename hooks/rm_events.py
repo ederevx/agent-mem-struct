@@ -27,7 +27,7 @@ from rm_scan import PATCH_HEADER_RE, MutationScanner
 from rm_support import under
 from rm_update import MemoryUpdater
 
-GIT_PULL_TIMEOUT = 15
+GIT_PULL_TIMEOUT_SECONDS = 15
 # Subcommands that put commits into the repository the same call would push.
 COMMIT_CREATING_SUBCOMMANDS = (
     "am", "cherry-pick", "commit", "commit-tree", "merge", "rebase", "revert",
@@ -150,7 +150,7 @@ class EventDispatcher:
         same worktree at the same moment appends its own for-merge records to
         that file, and merging them would refuse a multi-head fast-forward.
         """
-        deadline = time.monotonic() + GIT_PULL_TIMEOUT
+        deadline = time.monotonic() + GIT_PULL_TIMEOUT_SECONDS
         worktree = GitWorktree(
             state.shared_resolved, window=lambda: deadline - time.monotonic()
         )

@@ -15,6 +15,18 @@ The protocol documents have distinct roles:
 The specification is designed for multiple AI coding agents that keep separate
 private memory while sharing one common-memory subtree.
 
+## Settings
+
+agent-mem-struct owns no settings: it declares no namespace in pi's
+`settings.json`, registers no settings command, and shows no settings row.
+Its paths and interpreter are deployment inputs, not user settings. The
+package entry reads `AMS_CONFIG_HOME`, `PI_CODING_AGENT_DIR`, `AMS_HOOK`,
+`AMS_MEMORY_HOME`, `AMS_PYTHON` and `AMS_CANONICAL_ROOT` once at load, and it
+stands down when the installer-managed bridge is present, so those variables
+have no effect on a managed install. `AMS_SCRATCH_ROOT` points the leftover
+report at another scratch tree; the inert `AMS_JUDGE_*` surface is preserved
+only so an old configuration is not lost.
+
 ## Install
 
 ```bash
