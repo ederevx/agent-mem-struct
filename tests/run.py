@@ -22,7 +22,6 @@ Usage:
 import argparse
 import os
 import shlex
-import shutil
 import sys
 import tempfile
 
@@ -169,12 +168,21 @@ class Runner:
         names = SuiteManifest(os.path.join(self.directory, MANIFEST),
                               self.directory).load()
         guard = self.pool.run((self._guard_job(),))[0]
-        passed = self._read(guard)
+        try:
+            passed = self._read(guard)
+        finally:
+            guard_clean = self._release((guard,))
+        passed = guard_clean and passed
+
         outcomes = self.pool.run(self._module_jobs(names))
         measured = []
-        for outcome in outcomes:
-            passed = self._read(outcome) and passed
-            passed = self._measure(outcome, measured) and passed
+        try:
+            for outcome in outcomes:
+                passed = self._read(outcome) and passed
+                passed = self._measure(outcome, measured) and passed
+        finally:
+            modules_clean = self._release(outcomes)
+        passed = modules_clean and passed
         total = result.combine(measured) if measured else result.SuiteResult()
         for name in total.failed:
             print("failed: %s" % (name,))
@@ -182,9 +190,7 @@ class Runner:
         print("tests: %d ran, %d passed, %d failed, %d skipped"
               % (total.ran, total.passed, len(total.failed),
                  len(total.skipped)))
-        ok = passed and not total.failed
-        print("validation passed" if ok else "validation failed")
-        return 0 if ok else 1
+        return 0 if passed and not total.failed else 1
 
     def _guard_job(self):
         """The repository's own lint, as the one command step before tests."""
@@ -221,6 +227,18 @@ class Runner:
             return False
         return True
 
+    def _release(self, outcomes):
+        """Release every job's scratch tree through its owner."""
+        passed = True
+        for outcome in outcomes:
+            try:
+                self.process.cleanup(outcome)
+            except (OSError, ValueError) as error:
+                print("  problem: %s: cleanup: %s"
+                      % (outcome.job.name, error))
+                passed = False
+        return passed
+
     def _log(self, outcome):
         """A job's own output, newline-terminated for the report."""
         text = ""
@@ -248,9 +266,15 @@ def main(arguments):
     settings = configuration.Configuration.from_environment()
     scratch_root = tempfile.mkdtemp(prefix=RUN_PREFIX, dir=scratch_parent())
     try:
-        return Runner(TESTS, settings, scratch_root).run()
+        status = Runner(TESTS, settings, scratch_root).run()
     finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
+        try:
+            os.rmdir(scratch_root)
+        except OSError as error:
+            print("  problem: cleanup: %s" % (error,), file=sys.stderr)
+            status = 1
+    print("validation passed" if status == 0 else "validation failed")
+    return status
 
 
 if __name__ == "__main__":
