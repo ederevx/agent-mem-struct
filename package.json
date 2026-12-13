@@ -34,7 +34,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "python3 -m unittest discover -s tests -v",
+    "test": "python3 tests/run.py",
     "postinstall": "node scripts/postinstall.mjs"
   },
   "engines": {

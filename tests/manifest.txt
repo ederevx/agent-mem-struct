@@ -1,0 +1,11 @@
+# The Python suite's modules, in the order discovery ran them.
+test_commit_deletions
+test_compaction_hooks
+test_draft
+test_leftovers
+test_message_lint
+test_no_link_creation
+test_pi_integration
+test_request_encoding
+test_sources
+test_update_plan
